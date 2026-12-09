@@ -1,10 +1,11 @@
 /* oxlint-disable t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs */
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { BookMarkedIcon, EyeIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { AlertTriangleIcon, BookMarkedIcon, EyeIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import {
   Dialog,
   DialogDescription,
@@ -14,6 +15,7 @@ import {
   DialogTitle,
 } from "../../components/ui/dialog";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../components/ui/popover";
+import { formatShortTimestamp } from "../../timestampFormat";
 import {
   fetchSkillProfiles,
   fetchSkillsLibrary,
@@ -35,6 +37,7 @@ interface ThreadSkillsControlProps {
 export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsControlProps) {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [skillSets, setSkillSets] = useState<ReadonlyArray<SkillSetEntry>>([]);
   const [profiles, setProfiles] = useState<ReadonlyArray<AgentProfile>>([]);
   const [selection, setSelection] = useState<ThreadSkillSelection>({
@@ -47,36 +50,47 @@ export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsCon
   const [selectedOverlayIndex, setSelectedOverlayIndex] = useState(0);
   const [saving, setSaving] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
 
   const loadThreadState = async () => {
+    const seq = ++requestSeqRef.current;
     try {
       const [threadData, libData, profData] = await Promise.all([
         fetchThreadSkills(threadId, environmentId),
         fetchSkillsLibrary(environmentId),
         fetchSkillProfiles(environmentId),
       ]);
+      if (seq !== requestSeqRef.current) return;
       setSelection(threadData.selection);
       setOverlays(threadData.overlays);
       setSkillSets(libData.skillSets);
       setProfiles(profData.profiles);
+      setLoaded(true);
       setErrorText(null);
     } catch (error) {
+      if (seq !== requestSeqRef.current) return;
       setErrorText(error instanceof Error ? error.message : String(error));
     }
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches thread skill selection and overlay snapshots when active thread changes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches thread skill selection and overlay snapshots when mounted for active thread
   useEffect(() => {
-    let cancelled = false;
-    void fetchThreadSkills(threadId, environmentId)
+    const controller = new AbortController();
+    const seq = ++requestSeqRef.current;
+    void fetchThreadSkills(threadId, environmentId, controller.signal)
       .then((data) => {
-        if (cancelled) return;
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
         setSelection(data.selection);
         setOverlays(data.overlays);
+        setLoaded(true);
+        setErrorText(null);
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+        setErrorText(error instanceof Error ? error.message : String(error));
+      });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [environmentId, threadId]);
 
@@ -84,6 +98,7 @@ export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsCon
     readonly profileId: string | null;
     readonly skillSets: ReadonlyArray<string>;
   }) => {
+    if (!loaded) return;
     setSaving(true);
     try {
       const updated = await updateThreadSkillsSelection(threadId, next, environmentId);
@@ -109,6 +124,7 @@ export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsCon
 
   const activeCount = selection.skillSets.length + (selection.profileId ? 1 : 0);
   const activeOverlay = overlays[selectedOverlayIndex] ?? overlays[0] ?? null;
+  const controlsDisabled = saving || !loaded;
 
   return (
     <>
@@ -139,7 +155,7 @@ export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsCon
           ) : null}
         </PopoverTrigger>
 
-        <PopoverPopup align="end" className="w-80">
+        <PopoverPopup align="end" width="md">
           <div className="flex flex-col gap-3 p-1 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold">Thread Skill Sets</span>
@@ -170,7 +186,7 @@ export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsCon
                   <Button
                     size="xs"
                     variant={selection.profileId === null ? "default" : "outline"}
-                    disabled={saving}
+                    disabled={controlsDisabled}
                     onClick={() => selectProfile(null)}
                   >
                     None
@@ -180,7 +196,7 @@ export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsCon
                       key={profile.id}
                       size="xs"
                       variant={selection.profileId === profile.id ? "default" : "outline"}
-                      disabled={saving}
+                      disabled={controlsDisabled}
                       onClick={() => selectProfile(profile.id)}
                     >
                       {profile.name}
@@ -206,15 +222,16 @@ export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsCon
                         className="flex cursor-pointer items-center justify-between gap-2 rounded-md border px-2 py-1.5 hover:bg-muted/40"
                       >
                         <span className="flex items-center gap-2">
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={checked}
-                            disabled={saving}
-                            onChange={() => toggleSkillSet(set.name)}
+                            disabled={controlsDisabled}
+                            onCheckedChange={() => toggleSkillSet(set.name)}
                           />
                           <span className="font-medium">{set.name}</span>
                         </span>
-                        <span className="text-muted-foreground">{set.skills.length} skills</span>
+                        <span className="text-muted-foreground">
+                          {set.skills.length} skills{set.hasRules ? " + rules" : ""}
+                        </span>
                       </label>
                     );
                   })}
@@ -226,7 +243,7 @@ export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsCon
       </Popover>
 
       <Dialog open={inspectorOpen} onOpenChange={setInspectorOpen}>
-        <DialogPopup className="max-w-3xl">
+        <DialogPopup>
           <DialogHeader>
             <DialogTitle>Effective Instructions &amp; Skills</DialogTitle>
             <DialogDescription>
@@ -252,7 +269,7 @@ export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsCon
                           variant={idx === selectedOverlayIndex ? "default" : "outline"}
                           onClick={() => setSelectedOverlayIndex(idx)}
                         >
-                          {item.driver} ({new Date(item.createdAt).toLocaleTimeString()})
+                          {item.driver} ({formatShortTimestamp(item.createdAt, "locale")})
                         </Button>
                       ))}
                     </div>
@@ -279,21 +296,57 @@ export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsCon
                         ) : null}
                       </div>
 
+                      {activeOverlay.warnings.length > 0 ? (
+                        <div className="rounded-md border border-warning/40 bg-warning/5 p-2.5 text-warning-foreground">
+                          <div className="mb-1 flex items-center gap-1.5 font-semibold">
+                            <AlertTriangleIcon className="size-3.5" />
+                            Overlay Warnings
+                          </div>
+                          <ul className="flex list-disc flex-col gap-0.5 pl-4">
+                            {activeOverlay.warnings.map((warning) => (
+                              <li key={warning}>{warning}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+
                       <div>
                         <div className="mb-1 font-semibold">Mounted Skill Sets &amp; Skills</div>
-                        {activeOverlay.skills.length === 0 ? (
+                        {activeOverlay.skillSets.length === 0 &&
+                        activeOverlay.skills.length === 0 ? (
                           <p className="text-muted-foreground">No Skill Sets mounted.</p>
                         ) : (
-                          <div className="flex flex-wrap gap-1.5">
-                            {activeOverlay.skills.map((skill) => (
-                              <Badge
-                                key={`${skill.skillSet}:${skill.name}`}
-                                variant="outline"
-                                size="sm"
-                              >
-                                {skill.skillSet}/{skill.name}
-                              </Badge>
-                            ))}
+                          <div className="flex flex-col gap-2">
+                            {activeOverlay.skillSets.length > 0 ? (
+                              <div className="flex flex-wrap gap-1.5">
+                                {activeOverlay.skillSets.map((setName) => (
+                                  <Badge key={setName} variant="secondary" size="sm">
+                                    Set: {setName}
+                                  </Badge>
+                                ))}
+                              </div>
+                            ) : null}
+                            {activeOverlay.skills.length > 0 ? (
+                              <div className="flex flex-col gap-1">
+                                {activeOverlay.skills.map((skill) => (
+                                  <div
+                                    key={`${skill.skillSet}:${skill.name}`}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded border bg-muted/20 px-2 py-1"
+                                  >
+                                    <Badge variant="outline" size="sm">
+                                      {skill.skillSet}/{skill.name}
+                                    </Badge>
+                                    <span className="truncate font-mono text-muted-foreground">
+                                      {skill.sourceDir}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-muted-foreground">
+                                Rules-only Skill Set (no individual SKILL.md folders).
+                              </p>
+                            )}
                           </div>
                         )}
                       </div>
@@ -310,7 +363,7 @@ export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsCon
                               <li key={`${layer.layer}:${layer.label}`}>
                                 <span className="font-medium">{layer.label}</span>
                                 {layer.sourcePath ? (
-                                  <span className="ml-1 font-mono text-muted-foreground">
+                                  <span className="ml-1.5 font-mono text-muted-foreground">
                                     ({layer.sourcePath})
                                   </span>
                                 ) : null}
@@ -320,14 +373,12 @@ export function ThreadSkillsControl({ environmentId, threadId }: ThreadSkillsCon
                         )}
                       </div>
 
-                      {activeOverlay.renderedInstructions ? (
-                        <div>
-                          <div className="mb-1 font-semibold">Rendered Effective Instructions</div>
-                          <pre className="max-h-72 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs whitespace-pre-wrap">
-                            {activeOverlay.renderedInstructions}
-                          </pre>
-                        </div>
-                      ) : null}
+                      <div>
+                        <div className="mb-1 font-semibold">Rendered Effective Instructions</div>
+                        <pre className="max-h-72 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs whitespace-pre-wrap">
+                          {activeOverlay.renderedInstructions || "(Empty)"}
+                        </pre>
+                      </div>
                     </div>
                   ) : null}
                 </>

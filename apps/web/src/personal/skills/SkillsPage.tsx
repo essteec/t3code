@@ -1,9 +1,11 @@
 /* oxlint-disable t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs */
-import { BookMarkedIcon, RefreshCwIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { BookMarkedIcon, RefreshCwIcon, ShieldAlertIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { useEnvironments } from "../../state/environments";
 import {
   fetchCuratedGitStatus,
   fetchMaintainerConfig,
@@ -18,6 +20,8 @@ import type { AgentProfile, CuratedGitStatus, LibrarySnapshot, MaintainerConfig 
 type SkillsTab = "sources" | "sets" | "maintainer";
 
 export function SkillsPage() {
+  const { environments } = useEnvironments();
+  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(null);
   const [activeTab, setActiveTab] = useState<SkillsTab>("sources");
   const [library, setLibrary] = useState<LibrarySnapshot | null>(null);
   const [profiles, setProfiles] = useState<ReadonlyArray<AgentProfile>>([]);
@@ -25,59 +29,114 @@ export function SkillsPage() {
   const [maintainerConfig, setMaintainerConfig] = useState<MaintainerConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const refreshSeqRef = useRef(0);
 
-  const refreshAll = async () => {
-    setLoading(true);
-    setErrorMessage(null);
-    try {
-      const [lib, profs, git, maint] = await Promise.all([
-        fetchSkillsLibrary(),
-        fetchSkillProfiles(),
-        fetchCuratedGitStatus(),
-        fetchMaintainerConfig(),
-      ]);
-      setLibrary(lib);
-      setProfiles(profs.profiles);
-      setGitStatus(git);
-      setMaintainerConfig(maint);
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+  const effectiveEnvironmentId: EnvironmentId | null =
+    selectedEnvironmentId && environments.some((env) => env.environmentId === selectedEnvironmentId)
+      ? selectedEnvironmentId
+      : (environments[0]?.environmentId ?? null);
+
+  const applyLoadedResults = (
+    results: readonly [
+      PromiseSettledResult<LibrarySnapshot>,
+      PromiseSettledResult<{ readonly profiles: ReadonlyArray<AgentProfile> }>,
+      PromiseSettledResult<CuratedGitStatus>,
+      PromiseSettledResult<MaintainerConfig>,
+    ],
+  ) => {
+    const errors: string[] = [];
+    const [libRes, profRes, gitRes, maintRes] = results;
+    if (libRes.status === "fulfilled") {
+      setLibrary(libRes.value);
+    } else {
+      errors.push(libRes.reason instanceof Error ? libRes.reason.message : String(libRes.reason));
     }
+    if (profRes.status === "fulfilled") {
+      setProfiles(profRes.value.profiles);
+    } else {
+      errors.push(
+        profRes.reason instanceof Error ? profRes.reason.message : String(profRes.reason),
+      );
+    }
+    if (gitRes.status === "fulfilled") {
+      setGitStatus(gitRes.value);
+    } else {
+      errors.push(gitRes.reason instanceof Error ? gitRes.reason.message : String(gitRes.reason));
+    }
+    if (maintRes.status === "fulfilled") {
+      setMaintainerConfig(maintRes.value);
+    } else {
+      errors.push(
+        maintRes.reason instanceof Error ? maintRes.reason.message : String(maintRes.reason),
+      );
+    }
+
+    setErrorMessage(errors.length > 0 ? (errors[0] ?? null) : null);
     setLoading(false);
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads initial personal skills library snapshot from the server on page mount
+  const refreshAll = async () => {
+    const seq = ++refreshSeqRef.current;
+    setLoading(true);
+    const results = await Promise.allSettled([
+      fetchSkillsLibrary(effectiveEnvironmentId),
+      fetchSkillProfiles(effectiveEnvironmentId),
+      fetchCuratedGitStatus(effectiveEnvironmentId),
+      fetchMaintainerConfig(effectiveEnvironmentId),
+    ]);
+    if (seq !== refreshSeqRef.current) return;
+    applyLoadedResults(results);
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads personal skills library snapshot when target environment changes
   useEffect(() => {
-    let cancelled = false;
-    void Promise.all([
-      fetchSkillsLibrary(),
-      fetchSkillProfiles(),
-      fetchCuratedGitStatus(),
-      fetchMaintainerConfig(),
-    ])
-      .then(([lib, profs, git, maint]) => {
-        if (cancelled) return;
-        setLibrary(lib);
-        setProfiles(profs.profiles);
-        setGitStatus(git);
-        setMaintainerConfig(maint);
-        setErrorMessage(null);
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        setErrorMessage(error instanceof Error ? error.message : String(error));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    const controller = new AbortController();
+    const seq = ++refreshSeqRef.current;
+    void Promise.allSettled([
+      fetchSkillsLibrary(effectiveEnvironmentId, controller.signal),
+      fetchSkillProfiles(effectiveEnvironmentId, controller.signal),
+      fetchCuratedGitStatus(effectiveEnvironmentId, controller.signal),
+      fetchMaintainerConfig(effectiveEnvironmentId, controller.signal),
+    ]).then((results) => {
+      if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
+      const errors: string[] = [];
+      const [libRes, profRes, gitRes, maintRes] = results;
+      if (libRes.status === "fulfilled") {
+        setLibrary(libRes.value);
+      } else {
+        errors.push(libRes.reason instanceof Error ? libRes.reason.message : String(libRes.reason));
+      }
+      if (profRes.status === "fulfilled") {
+        setProfiles(profRes.value.profiles);
+      } else {
+        errors.push(
+          profRes.reason instanceof Error ? profRes.reason.message : String(profRes.reason),
+        );
+      }
+      if (gitRes.status === "fulfilled") {
+        setGitStatus(gitRes.value);
+      } else {
+        errors.push(gitRes.reason instanceof Error ? gitRes.reason.message : String(gitRes.reason));
+      }
+      if (maintRes.status === "fulfilled") {
+        setMaintainerConfig(maintRes.value);
+      } else {
+        errors.push(
+          maintRes.reason instanceof Error ? maintRes.reason.message : String(maintRes.reason),
+        );
+      }
+      setErrorMessage(errors.length > 0 ? (errors[0] ?? null) : null);
+      setLoading(false);
+    });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, []);
+  }, [effectiveEnvironmentId]);
 
   const watchedDeltaCount = (library?.sources ?? []).filter(
     (entry) => entry.delta?.hasChanges === true,
   ).length;
+  const issues = library?.issues ?? [];
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background">
@@ -99,7 +158,22 @@ export function SkillsPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {environments.length > 1 ? (
+            <div className="flex items-center gap-1 border-r pr-2">
+              {environments.map((env) => (
+                <Button
+                  key={env.environmentId}
+                  size="xs"
+                  variant={env.environmentId === effectiveEnvironmentId ? "secondary" : "ghost"}
+                  onClick={() => setSelectedEnvironmentId(env.environmentId)}
+                >
+                  {env.label}
+                </Button>
+              ))}
+            </div>
+          ) : null}
+
           <Button
             size="sm"
             variant={activeTab === "sources" ? "default" : "outline"}
@@ -148,8 +222,25 @@ export function SkillsPage() {
             </div>
           ) : null}
 
+          {issues.length > 0 ? (
+            <div className="rounded-lg border border-warning/40 bg-warning/5 p-3">
+              <div className="mb-1.5 flex items-center gap-2 text-xs font-semibold text-warning-foreground">
+                <ShieldAlertIcon className="size-4" />
+                Library Validation Warnings ({issues.length})
+              </div>
+              <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
+                {issues.map((issue) => (
+                  <li key={`${issue.file}:${issue.message}`} className="font-mono">
+                    {issue.message} ({issue.file})
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
           {activeTab === "sources" ? (
             <SourcesPanel
+              environmentId={effectiveEnvironmentId}
               sources={library?.sources ?? []}
               onRefresh={refreshAll}
               onError={setErrorMessage}
@@ -158,22 +249,24 @@ export function SkillsPage() {
 
           {activeTab === "sets" ? (
             <SkillSetsPanel
+              environmentId={effectiveEnvironmentId}
               skillSets={library?.skillSets ?? []}
               profiles={profiles}
-              issues={library?.issues ?? []}
               onRefresh={refreshAll}
               onError={setErrorMessage}
             />
           ) : null}
 
-          {activeTab === "maintainer" ? (
+          {/* Keep MaintainerPanel mounted across tab switches so in-flight runs and output persist. */}
+          <div className={activeTab === "maintainer" ? "" : "hidden"}>
             <MaintainerPanel
+              environmentId={effectiveEnvironmentId}
               config={maintainerConfig}
               gitStatus={gitStatus}
               onRefresh={refreshAll}
               onError={setErrorMessage}
             />
-          ) : null}
+          </div>
         </div>
       </main>
     </div>

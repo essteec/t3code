@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs */
+import type { EnvironmentId } from "@t3tools/contracts";
 import { AlertTriangleIcon, CheckIcon, LockIcon, PlayIcon, RotateCcwIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -15,6 +16,7 @@ import type {
 } from "./types";
 
 interface MaintainerPanelProps {
+  readonly environmentId: EnvironmentId | null;
   readonly config: MaintainerConfig | null;
   readonly gitStatus: CuratedGitStatus | null;
   readonly onRefresh: () => Promise<void>;
@@ -27,7 +29,13 @@ interface MaintainerHistoryEntry {
   readonly result: MaintainerRunResult;
 }
 
-export function MaintainerPanel({ config, gitStatus, onRefresh, onError }: MaintainerPanelProps) {
+export function MaintainerPanel({
+  environmentId,
+  config,
+  gitStatus,
+  onRefresh,
+  onError,
+}: MaintainerPanelProps) {
   const [selectedCli, setSelectedCli] = useState<PersonalMaintainerCli>("claude-code");
   const [model, setModel] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -35,6 +43,7 @@ export function MaintainerPanel({ config, gitStatus, onRefresh, onError }: Maint
   const [showInstructions, setShowInstructions] = useState(false);
   const [history, setHistory] = useState<ReadonlyArray<MaintainerHistoryEntry>>([]);
   const [commitMessage, setCommitMessage] = useState("");
+  const [confirmRevert, setConfirmRevert] = useState(false);
   const [gitBusy, setGitBusy] = useState(false);
 
   const selectedDescriptor = config?.clis.find((cli) => cli.id === selectedCli) ?? null;
@@ -44,11 +53,14 @@ export function MaintainerPanel({ config, gitStatus, onRefresh, onError }: Maint
     if (!trimmed) return;
     setRunning(true);
     try {
-      const result = await runSkillMaintainer({
-        cli: selectedCli,
-        model: model.trim() || null,
-        prompt: trimmed,
-      });
+      const result = await runSkillMaintainer(
+        {
+          cli: selectedCli,
+          model: model.trim() || null,
+          prompt: trimmed,
+        },
+        environmentId,
+      );
       setHistory((prev) => [{ id: `${Date.now()}`, prompt: trimmed, result }, ...prev]);
       setPrompt("");
       await onRefresh();
@@ -63,8 +75,9 @@ export function MaintainerPanel({ config, gitStatus, onRefresh, onError }: Maint
     if (!message) return;
     setGitBusy(true);
     try {
-      await commitCuratedDiff(message);
+      await commitCuratedDiff(message, environmentId);
       setCommitMessage("");
+      setConfirmRevert(false);
       await onRefresh();
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
@@ -75,7 +88,8 @@ export function MaintainerPanel({ config, gitStatus, onRefresh, onError }: Maint
   const handleRevert = async () => {
     setGitBusy(true);
     try {
-      await revertCuratedDiff();
+      await revertCuratedDiff(environmentId);
+      setConfirmRevert(false);
       await onRefresh();
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
@@ -231,12 +245,13 @@ export function MaintainerPanel({ config, gitStatus, onRefresh, onError }: Maint
             </pre>
 
             <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-              <Input
-                className="min-w-48 flex-1"
-                placeholder="Commit message (e.g. feat: curate core/tdd skill)"
-                value={commitMessage}
-                onChange={(event) => setCommitMessage(event.target.value)}
-              />
+              <div className="min-w-48 flex-1">
+                <Input
+                  placeholder="Commit message (e.g. feat: curate core/tdd skill)"
+                  value={commitMessage}
+                  onChange={(event) => setCommitMessage(event.target.value)}
+                />
+              </div>
               <Button
                 size="sm"
                 disabled={gitBusy || !commitMessage.trim()}
@@ -247,17 +262,39 @@ export function MaintainerPanel({ config, gitStatus, onRefresh, onError }: Maint
                 <CheckIcon className="size-3.5" />
                 Commit
               </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={gitBusy}
-                onClick={() => {
-                  void handleRevert();
-                }}
-              >
-                <RotateCcwIcon className="size-3.5" />
-                Revert
-              </Button>
+              {confirmRevert ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={gitBusy}
+                    onClick={() => {
+                      void handleRevert();
+                    }}
+                  >
+                    <RotateCcwIcon className="size-3.5" />
+                    Confirm Revert
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={gitBusy}
+                    onClick={() => setConfirmRevert(false)}
+                  >
+                    Cancel
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={gitBusy}
+                  onClick={() => setConfirmRevert(true)}
+                >
+                  <RotateCcwIcon className="size-3.5" />
+                  Revert
+                </Button>
+              )}
             </div>
           </>
         ) : (

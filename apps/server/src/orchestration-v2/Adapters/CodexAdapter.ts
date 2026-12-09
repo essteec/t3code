@@ -9108,6 +9108,37 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           );
         });
 
+        const overlayForThread = (appThreadId: string | null | undefined) => {
+          if (appThreadId == null) return undefined;
+          return (
+            input.resolveSkillOverlay?.(appThreadId) ??
+            (input.skillOverlay?.threadId === appThreadId ? input.skillOverlay : undefined)
+          );
+        };
+        let lastAppliedCodexExtraRootsKey = "";
+        const syncCodexSkillExtraRoots = (
+          overlay: ProviderAdapter.PersonalSkillOverlay | undefined,
+        ) => {
+          const extraRoots = overlay?.skillRoots ? [...overlay.skillRoots] : [];
+          const nextKey = extraRoots.join("\0");
+          if (nextKey === lastAppliedCodexExtraRootsKey) {
+            return Effect.void;
+          }
+          return client.request("skills/extraRoots/set", { extraRoots }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                lastAppliedCodexExtraRootsKey = nextKey;
+              }),
+            ),
+            Effect.catch((error) =>
+              Effect.logWarning(
+                "Codex skills/extraRoots/set failed for personal skill overlay.",
+                error,
+              ),
+            ),
+          );
+        };
+
         // Codex refuses to resume a session archived elsewhere until it is unarchived, and
         // one it is still unloading after thread/unsubscribe until it emits thread/closed.
         const resumeNativeThread = Effect.fn("CodexAdapter.resumeNativeThread")(function* (
@@ -9263,6 +9294,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               // Like withLoadedThread, resume with the thread's saved model and cwd.
               yield* unsubscribeNativeThread(threadId);
               loadedConfig.delete(threadId);
+              const reloadOverlay = overlayForThread(turnInput.threadId);
+              yield* syncCodexSkillExtraRoots(reloadOverlay);
               yield* resumeNativeThread(threadId, mcpServerNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
@@ -9272,6 +9305,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   mcpSession,
                   mcpServerNames,
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
+                  ...(reloadOverlay === undefined ? {} : { skillOverlay: reloadOverlay }),
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
             }
@@ -9726,18 +9760,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ),
                 backgroundCompactionEnabled,
               ]).pipe(
-                Effect.flatMap(([mcpSession, mcpServerNames, backgroundCompaction]) =>
-                  resumeNativeThread(threadId, mcpServerNames, {
-                    excludeTurns: true,
-                    ...codexThreadRuntimeParams({
-                      backgroundCompaction,
-                      lateBackgroundCompaction: supportsCompactionThreshold,
-                      threadId: providerThread.appThreadId,
-                      mcpSession,
-                      mcpServerNames,
-                    }),
-                  }),
-                ),
+                Effect.flatMap(([mcpSession, mcpServerNames, backgroundCompaction]) => {
+                  const reloadOverlay = overlayForThread(providerThread.appThreadId);
+                  return syncCodexSkillExtraRoots(reloadOverlay).pipe(
+                    Effect.andThen(
+                      resumeNativeThread(threadId, mcpServerNames, {
+                        excludeTurns: true,
+                        ...codexThreadRuntimeParams({
+                          backgroundCompaction,
+                          lateBackgroundCompaction: supportsCompactionThreshold,
+                          threadId: providerThread.appThreadId,
+                          mcpSession,
+                          mcpServerNames,
+                          ...(reloadOverlay === undefined ? {} : { skillOverlay: reloadOverlay }),
+                        }),
+                      }),
+                    ),
+                  );
+                }),
                 Effect.andThen(request),
               ),
             ),
@@ -9926,15 +9966,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   backgroundCompactionEnabled,
                 ]),
               ),
-              Effect.flatMap(([mcpSession, mcpServerNames, models, backgroundCompaction]) =>
-                (input.skillOverlay && input.skillOverlay.skillRoots.length > 0
-                  ? client.raw
-                      .request("skills/extraRoots/set", {
-                        roots: [...input.skillOverlay.skillRoots],
-                      })
-                      .pipe(Effect.ignore)
-                  : Effect.void
-                ).pipe(
+              Effect.flatMap(([mcpSession, mcpServerNames, models, backgroundCompaction]) => {
+                const threadOverlay = overlayForThread(threadInput.threadId);
+                return syncCodexSkillExtraRoots(threadOverlay).pipe(
                   Effect.andThen(
                     client
                       .request("thread/start", {
@@ -9947,9 +9981,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                           modelSelection: threadInput.modelSelection,
                           runtimePolicy: threadInput.runtimePolicy,
                           reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
-                          ...(input.skillOverlay === undefined
-                            ? {}
-                            : { skillOverlay: input.skillOverlay }),
+                          ...(threadOverlay === undefined ? {} : { skillOverlay: threadOverlay }),
                         }),
                         threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
                           ? "subagent"
@@ -9968,8 +10000,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                         ),
                       ),
                   ),
-                ),
-              ),
+                );
+              }),
               Effect.tap((response) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
                 return reportStartupPhase().pipe(
@@ -10004,41 +10036,41 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
               const asyncCompaction = yield* backgroundCompactionEnabled;
-              if (input.skillOverlay && input.skillOverlay.skillRoots.length > 0) {
-                yield* client.raw
-                  .request("skills/extraRoots/set", {
-                    roots: [...input.skillOverlay.skillRoots],
-                  })
-                  .pipe(Effect.ignore);
-              }
-              const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
-                excludeTurns: true,
-                ...codexThreadRuntimeParams({
-                  backgroundCompaction: asyncCompaction,
-                  lateBackgroundCompaction: supportsCompactionThreshold,
-                  threadId: appThreadId,
-                  mcpSession: yield* readMcpSession(appThreadId),
-                  mcpServerNames,
-                  ...(input.skillOverlay === undefined ? {} : { skillOverlay: input.skillOverlay }),
-                  ...(threadInput.modelSelection === undefined
-                    ? {}
-                    : {
-                        modelSelection: threadInput.modelSelection,
-                        // A loaded thread runs at its load effort; a higher turn/start effort is ignored.
-                        reasoningEffort: codexReasoningEffort(
-                          adapterOptions.models === undefined ? [] : yield* adapterOptions.models,
-                          threadInput.modelSelection,
-                        ),
-                      }),
-                  ...(threadInput.runtimePolicy === undefined
-                    ? {}
-                    : { runtimePolicy: threadInput.runtimePolicy }),
-                }),
-                ...(threadInput.restartContinuationRunId === undefined ||
-                threadInput.runtimePolicy === undefined
-                  ? {}
-                  : yield* codexLoadPermissions(threadInput.runtimePolicy)),
-              });
+              const threadOverlay = overlayForThread(appThreadId);
+              const resume = syncCodexSkillExtraRoots(threadOverlay).pipe(
+                Effect.andThen(
+                  resumeNativeThread(nativeThreadId, mcpServerNames, {
+                    excludeTurns: true,
+                    ...codexThreadRuntimeParams({
+                      backgroundCompaction: asyncCompaction,
+                      lateBackgroundCompaction: supportsCompactionThreshold,
+                      threadId: appThreadId,
+                      mcpSession: yield* readMcpSession(appThreadId),
+                      mcpServerNames,
+                      ...(threadOverlay === undefined ? {} : { skillOverlay: threadOverlay }),
+                      ...(threadInput.modelSelection === undefined
+                        ? {}
+                        : {
+                            modelSelection: threadInput.modelSelection,
+                            // A loaded thread runs at its load effort; a higher turn/start effort is ignored.
+                            reasoningEffort: codexReasoningEffort(
+                              adapterOptions.models === undefined
+                                ? []
+                                : yield* adapterOptions.models,
+                              threadInput.modelSelection,
+                            ),
+                          }),
+                      ...(threadInput.runtimePolicy === undefined
+                        ? {}
+                        : { runtimePolicy: threadInput.runtimePolicy }),
+                    }),
+                    ...(threadInput.restartContinuationRunId === undefined ||
+                    threadInput.runtimePolicy === undefined
+                      ? {}
+                      : yield* codexLoadPermissions(threadInput.runtimePolicy)),
+                  }),
+                ),
+              );
               // Codex resumes an active goal's turns right after the response; own them before it.
               const previousRoot = rootProviderThreads.get(nativeThreadId);
               rootProviderThreads.set(nativeThreadId, threadInput.providerThread);
@@ -11365,6 +11397,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               if (!loaded) {
                 const mcpServerNames = yield* readMcpServerNames(cwd);
                 const asyncCompaction = yield* backgroundCompactionEnabled;
+                const rollbackOverlay = overlayForThread(threadInput.providerThread.appThreadId);
+                yield* syncCodexSkillExtraRoots(rollbackOverlay);
                 yield* resumeNativeThread(threadId, mcpServerNames, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
@@ -11373,6 +11407,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     mcpServerNames,
+                    ...(rollbackOverlay === undefined ? {} : { skillOverlay: rollbackOverlay }),
                   }),
                 });
               }

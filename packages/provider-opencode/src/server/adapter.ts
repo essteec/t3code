@@ -1305,11 +1305,18 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           if (overlay.workspaceDir) {
             nextEnv.UNIFY_WORKSPACE_DIR = overlay.workspaceDir;
           }
-          if (overlay.instructionsFilePath || overlay.opencodeSkillDirs.length > 0) {
+          if (overlay.instructionsFilePath || overlay.stagedSkillsDir) {
             let parsed: Record<string, unknown> = {};
             try {
               if (nextEnv.OPENCODE_CONFIG_CONTENT) {
-                parsed = JSON.parse(nextEnv.OPENCODE_CONFIG_CONTENT) as Record<string, unknown>;
+                const candidate: unknown = JSON.parse(nextEnv.OPENCODE_CONFIG_CONTENT);
+                if (
+                  typeof candidate === "object" &&
+                  candidate !== null &&
+                  !Array.isArray(candidate)
+                ) {
+                  parsed = candidate as Record<string, unknown>;
+                }
               }
             } catch {
               parsed = {};
@@ -1320,9 +1327,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             if (overlay.instructionsFilePath) {
               parsed.instructions = [...existingInstructions, overlay.instructionsFilePath];
             }
-            if (overlay.opencodeSkillDirs.length > 0) {
+            if (overlay.stagedSkillsDir) {
               const existingSkills =
-                typeof parsed.skills === "object" && parsed.skills !== null
+                typeof parsed.skills === "object" &&
+                parsed.skills !== null &&
+                !Array.isArray(parsed.skills)
                   ? (parsed.skills as Record<string, unknown>)
                   : {};
               const existingPaths = Array.isArray(existingSkills.paths)
@@ -1330,7 +1339,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 : [];
               parsed.skills = {
                 ...existingSkills,
-                paths: [...existingPaths, ...overlay.opencodeSkillDirs],
+                paths: [...existingPaths, overlay.stagedSkillsDir],
               };
             }
             nextEnv.OPENCODE_CONFIG_CONTENT = JSON.stringify(parsed);

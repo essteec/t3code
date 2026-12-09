@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs */
-import { BookOpenIcon, FileTextIcon, PlusIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { BookOpenIcon, FileTextIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "../../components/ui/badge";
@@ -7,20 +8,20 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import { deleteSkillProfile, saveSkillProfile } from "./api";
-import type { AgentProfile, SkillSetEntry, ValidationIssue } from "./types";
+import type { AgentProfile, SkillSetEntry } from "./types";
 
 interface SkillSetsPanelProps {
+  readonly environmentId: EnvironmentId | null;
   readonly skillSets: ReadonlyArray<SkillSetEntry>;
   readonly profiles: ReadonlyArray<AgentProfile>;
-  readonly issues: ReadonlyArray<ValidationIssue>;
   readonly onRefresh: () => Promise<void>;
   readonly onError: (message: string) => void;
 }
 
 export function SkillSetsPanel({
+  environmentId,
   skillSets,
   profiles,
-  issues,
   onRefresh,
   onError,
 }: SkillSetsPanelProps) {
@@ -30,6 +31,9 @@ export function SkillSetsPanel({
   const [profileSets, setProfileSets] = useState<ReadonlyArray<string>>([]);
   const [profileRoleInstructions, setProfileRoleInstructions] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
+  const [deletingProfileIds, setDeletingProfileIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
 
   const toggleProfileSet = (setName: string) => {
     setProfileSets((current) =>
@@ -43,12 +47,15 @@ export function SkillSetsPanel({
     if (!profileName.trim()) return;
     setSavingProfile(true);
     try {
-      await saveSkillProfile({
-        name: profileName.trim(),
-        description: profileDescription.trim(),
-        skillSets: profileSets,
-        roleInstructions: profileRoleInstructions.trim(),
-      });
+      await saveSkillProfile(
+        {
+          name: profileName.trim(),
+          description: profileDescription.trim(),
+          skillSets: profileSets,
+          roleInstructions: profileRoleInstructions.trim(),
+        },
+        environmentId,
+      );
       setProfileName("");
       setProfileDescription("");
       setProfileSets([]);
@@ -61,32 +68,22 @@ export function SkillSetsPanel({
   };
 
   const handleDeleteProfile = async (profileId: string) => {
+    setDeletingProfileIds((current) => new Set([...current, profileId]));
     try {
-      await deleteSkillProfile(profileId);
+      await deleteSkillProfile(profileId, environmentId);
       await onRefresh();
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     }
+    setDeletingProfileIds((current) => {
+      const next = new Set(current);
+      next.delete(profileId);
+      return next;
+    });
   };
 
   return (
     <div className="flex flex-col gap-5">
-      {issues.length > 0 ? (
-        <div className="rounded-lg border border-warning/40 bg-warning/5 p-3">
-          <div className="mb-1.5 flex items-center gap-2 text-xs font-semibold text-warning-foreground">
-            <ShieldAlertIcon className="size-4" />
-            Library Validation Warnings ({issues.length})
-          </div>
-          <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
-            {issues.map((issue) => (
-              <li key={`${issue.file}:${issue.message}`} className="font-mono">
-                {issue.message} ({issue.file})
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
       <section className="flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <div>
@@ -255,36 +252,40 @@ export function SkillSetsPanel({
 
         {profiles.length > 0 ? (
           <div className="mt-4 flex flex-col gap-2 border-t pt-3">
-            {profiles.map((profile) => (
-              <div
-                key={profile.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">{profile.name}</span>
-                    {profile.skillSets.map((setName) => (
-                      <Badge key={setName} variant="secondary" size="sm">
-                        {setName}
-                      </Badge>
-                    ))}
-                  </div>
-                  {profile.description ? (
-                    <p className="text-xs text-muted-foreground">{profile.description}</p>
-                  ) : null}
-                </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-label={`Delete profile ${profile.name}`}
-                  onClick={() => {
-                    void handleDeleteProfile(profile.id);
-                  }}
+            {profiles.map((profile) => {
+              const isDeleting = deletingProfileIds.has(profile.id);
+              return (
+                <div
+                  key={profile.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2"
                 >
-                  <Trash2Icon className="size-3.5" />
-                </Button>
-              </div>
-            ))}
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium">{profile.name}</span>
+                      {profile.skillSets.map((setName) => (
+                        <Badge key={setName} variant="secondary" size="sm">
+                          {setName}
+                        </Badge>
+                      ))}
+                    </div>
+                    {profile.description ? (
+                      <p className="text-xs text-muted-foreground">{profile.description}</p>
+                    ) : null}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={isDeleting}
+                    aria-label={`Delete profile ${profile.name}`}
+                    onClick={() => {
+                      void handleDeleteProfile(profile.id);
+                    }}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </div>
+              );
+            })}
           </div>
         ) : null}
       </section>
