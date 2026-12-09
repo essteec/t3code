@@ -1,12 +1,8 @@
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
-</p>
+> **Unofficial Personal Fork:** This repository is a personal, unofficial fork based on the MIT-licensed [T3 Code](https://github.com/pingdotgg/t3code) source code. It is **not** affiliated with, endorsed by, or maintained by T3 Tools, Inc. Personal modular extensions live under `apps/server/src/personal/` and `apps/web/src/personal/`.
 
-<h1 align="center">T3 Code</h1>
+<h1 align="center">Personal Agent Workspace (Unofficial Fork)</h1>
 
-<p align="center">The open-source control plane for coding agents.</p>
+<p align="center">Personal fork based on the open-source T3 Code control plane for coding agents.</p>
 
 <p align="center">
   <a href="https://t3.codes/download"><strong>Download</strong></a> ·
