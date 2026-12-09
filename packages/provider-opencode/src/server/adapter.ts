@@ -1294,6 +1294,49 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         const scope = yield* Effect.scope;
         const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
+        const overlayEnvironment = (() => {
+          const baseEnvironment: NodeJS.ProcessEnv = {
+            ...options.environment,
+            ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
+          };
+          const overlay = input.skillOverlay;
+          if (!overlay) return baseEnvironment;
+          const nextEnv: NodeJS.ProcessEnv = { ...baseEnvironment };
+          if (overlay.workspaceDir) {
+            nextEnv.UNIFY_WORKSPACE_DIR = overlay.workspaceDir;
+          }
+          if (overlay.instructionsFilePath || overlay.opencodeSkillDirs.length > 0) {
+            let parsed: Record<string, unknown> = {};
+            try {
+              if (nextEnv.OPENCODE_CONFIG_CONTENT) {
+                parsed = JSON.parse(nextEnv.OPENCODE_CONFIG_CONTENT) as Record<string, unknown>;
+              }
+            } catch {
+              parsed = {};
+            }
+            const existingInstructions = Array.isArray(parsed.instructions)
+              ? parsed.instructions.filter((entry): entry is string => typeof entry === "string")
+              : [];
+            if (overlay.instructionsFilePath) {
+              parsed.instructions = [...existingInstructions, overlay.instructionsFilePath];
+            }
+            if (overlay.opencodeSkillDirs.length > 0) {
+              const existingSkills =
+                typeof parsed.skills === "object" && parsed.skills !== null
+                  ? (parsed.skills as Record<string, unknown>)
+                  : {};
+              const existingPaths = Array.isArray(existingSkills.paths)
+                ? existingSkills.paths.filter((entry): entry is string => typeof entry === "string")
+                : [];
+              parsed.skills = {
+                ...existingSkills,
+                paths: [...existingPaths, ...overlay.opencodeSkillDirs],
+              };
+            }
+            nextEnv.OPENCODE_CONFIG_CONTENT = JSON.stringify(parsed);
+          }
+          return nextEnv;
+        })();
         const connection = yield* runtime.connectToOpenCodeServer({
           binaryPath: options.settings.binaryPath,
           directory: cwd,
@@ -1302,10 +1345,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             ? { serverPassword: settingsSecretLiteral(options.settings.serverPassword) }
             : {}),
           // An external server keeps the environment it was started with.
-          environment: {
-            ...options.environment,
-            ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
-          },
+          environment: overlayEnvironment,
         });
         const broken = brokenVersionDetail({
           name: "OpenCode",

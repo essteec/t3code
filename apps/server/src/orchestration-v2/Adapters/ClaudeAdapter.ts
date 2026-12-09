@@ -2919,6 +2919,7 @@ export function makeClaudeQueryOptions(input: {
    * CLAUDE_CODE_ENABLE_CFC=1. Claude Code still lets user and managed settings turn it off.
    */
   readonly claudeInChrome?: boolean;
+  readonly skillOverlay?: ProviderAdapter.PersonalSkillOverlay;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const {
@@ -3063,7 +3064,16 @@ export function makeClaudeQueryOptions(input: {
     ...(input.settings?.binaryPath
       ? { pathToClaudeCodeExecutable: input.settings.binaryPath }
       : {}),
-    ...(environment === undefined ? {} : { env: environment }),
+    ...(environment === undefined && !input.skillOverlay?.workspaceDir
+      ? {}
+      : {
+          env: {
+            ...environment,
+            ...(input.skillOverlay?.workspaceDir
+              ? { UNIFY_WORKSPACE_DIR: input.skillOverlay.workspaceDir }
+              : {}),
+          },
+        }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
     systemPrompt: {
       type: "preset" as const,
@@ -3086,6 +3096,9 @@ export function makeClaudeQueryOptions(input: {
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                 : "")),
         ...launchAppendSystemPrompt,
+        ...(input.skillOverlay?.renderedInstructions
+          ? [input.skillOverlay.renderedInstructions]
+          : []),
       ].join("\n\n"),
     },
     ...(deviceInstructions || browserInstructions || input.onStop !== undefined
@@ -3123,6 +3136,7 @@ export function makeClaudeQueryOptions(input: {
     ...(input.workspace?.extraRoots ?? []),
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
     ...claudeLaunchArgDirectories(input.settings?.launchArgs),
+    ...(input.skillOverlay?.claudeAddDir ? [input.skillOverlay.claudeAddDir] : []),
   ];
   const withDirectories =
     additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
@@ -16233,6 +16247,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
             claudeInChrome,
+            ...(input.skillOverlay === undefined ? {} : { skillOverlay: input.skillOverlay }),
           });
           if (shouldResume) {
             yield* adoptClaudeSessionTaskList({
