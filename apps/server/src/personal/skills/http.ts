@@ -6,7 +6,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as ServerConfig from "../../config.ts";
 import { authenticateRawRouteWithScope } from "../../http.ts";
-import { resolveSkillsDir } from "./config.ts";
+import { isRecord, resolveSkillsDir } from "./config.ts";
 import { commitCuratedChanges, getCuratedGitStatus, revertCuratedChanges } from "./git.ts";
 import {
   loadLibrarySnapshot,
@@ -46,10 +46,6 @@ function errorResponse(error: unknown, status = 400) {
   return jsonResponse({ error: message }, status);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function readPathSegment(url: string, prefix: string, suffix = ""): string | null {
   const pathname = url.split("?", 2)[0] ?? "";
   if (!pathname.startsWith(prefix)) return null;
@@ -83,7 +79,7 @@ class PersonalSkillsRequestError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-function runAsync<A>(thunk: () => Promise<A>) {
+function runAsync<A>(thunk: (signal: AbortSignal) => Promise<A>) {
   return Effect.tryPromise({
     try: thunk,
     catch: (error) =>
@@ -128,6 +124,7 @@ const upsertSourceRoute = HttpRouter.add(
         url: typeof body.url === "string" ? body.url : "",
         ref: typeof body.ref === "string" ? body.ref : null,
         watchedPaths,
+        allowLocalPaths: false,
       });
       return { source };
     }).pipe(
@@ -137,13 +134,14 @@ const upsertSourceRoute = HttpRouter.add(
   }),
 );
 
+// POST instead of DELETE so Electron and cross-origin clients stay within upstream browserApiCorsAllowedMethods.
 const deleteSourceRoute = HttpRouter.add(
-  "DELETE",
-  "/api/skills/sources/:sourceId",
+  "POST",
+  "/api/skills/sources/:sourceId/delete",
   Effect.gen(function* () {
     yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const sourceId = readPathSegment(request.url, "/api/skills/sources/");
+    const sourceId = readPathSegment(request.url, "/api/skills/sources/", "/delete");
     if (!sourceId) {
       return errorResponse("Missing sourceId.", 400);
     }
@@ -172,8 +170,8 @@ const syncRoute = HttpRouter.add(
     return yield* runAsync(async () => {
       const skillsDir = await resolveSkillsDir();
       const deltas = sourceId
-        ? [await syncSourceById(skillsDir, sourceId)]
-        : await syncAllSources(skillsDir);
+        ? [await syncSourceById(skillsDir, sourceId, { allowLocalPaths: false })]
+        : await syncAllSources(skillsDir, { allowLocalPaths: false });
       return { deltas };
     }).pipe(
       Effect.map((result) => jsonResponse(result)),
@@ -301,9 +299,9 @@ const maintainerRunRoute = HttpRouter.add(
     const model = typeof body.model === "string" ? body.model : null;
     const prompt = body.prompt;
 
-    return yield* runAsync(async () => {
+    return yield* runAsync(async (signal) => {
       const skillsDir = await resolveSkillsDir();
-      return runLockedMaintainer(skillsDir, { cli, model, prompt });
+      return runLockedMaintainer(skillsDir, { cli, model, prompt }, undefined, signal);
     }).pipe(
       Effect.map((result) => jsonResponse(result)),
       Effect.catch((error) => Effect.succeed(errorResponse(error, 500))),
@@ -355,13 +353,13 @@ const upsertProfileRoute = HttpRouter.add(
 );
 
 const deleteProfileRoute = HttpRouter.add(
-  "DELETE",
-  "/api/skills/profiles/:profileId",
+  "POST",
+  "/api/skills/profiles/:profileId/delete",
   Effect.gen(function* () {
     yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
     const config = yield* ServerConfig.ServerConfig;
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const profileId = readPathSegment(request.url, "/api/skills/profiles/");
+    const profileId = readPathSegment(request.url, "/api/skills/profiles/", "/delete");
     if (!profileId) {
       return errorResponse("Missing profileId.", 400);
     }
@@ -406,7 +404,7 @@ const getThreadSkillsRoute = HttpRouter.add(
 );
 
 const setThreadSkillsRoute = HttpRouter.add(
-  "PUT",
+  "POST",
   "/api/skills/threads/:threadId/selection",
   Effect.gen(function* () {
     yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);

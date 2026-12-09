@@ -1,30 +1,69 @@
 /* oxlint-disable t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs */
-import { GitBranchIcon, PinIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
+import type { EnvironmentId } from "@t3tools/contracts";
+import {
+  GitBranchIcon,
+  PencilIcon,
+  PinIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+  XIcon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { deleteSkillSource, pinSkillSource, saveSkillSource, syncSkillSources } from "./api";
-import type { SourceWithStatus } from "./types";
+import type { SkillSource, SourceWithStatus } from "./types";
 
 interface SourcesPanelProps {
+  readonly environmentId: EnvironmentId | null;
   readonly sources: ReadonlyArray<SourceWithStatus>;
   readonly onRefresh: () => Promise<void>;
   readonly onError: (message: string) => void;
 }
 
-export function SourcesPanel({ sources, onRefresh, onError }: SourcesPanelProps) {
+export function SourcesPanel({ environmentId, sources, onRefresh, onError }: SourcesPanelProps) {
+  const [editingSourceId, setEditingSourceId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [ref, setRef] = useState("");
   const [watchedPathsInput, setWatchedPathsInput] = useState("skills/");
   const [saving, setSaving] = useState(false);
-  const [busySourceId, setBusySourceId] = useState<string | null>(null);
+  const [busySourceIds, setBusySourceIds] = useState<ReadonlySet<string>>(() => new Set());
   const [syncingAll, setSyncingAll] = useState(false);
   const [expandedDiffId, setExpandedDiffId] = useState<string | null>(null);
 
-  const handleAddSource = async () => {
+  const setSourceBusy = (sourceId: string, busy: boolean) => {
+    setBusySourceIds((current) => {
+      const next = new Set(current);
+      if (busy) {
+        next.add(sourceId);
+      } else {
+        next.delete(sourceId);
+      }
+      return next;
+    });
+  };
+
+  const resetForm = () => {
+    setEditingSourceId(null);
+    setName("");
+    setUrl("");
+    setRef("");
+    setWatchedPathsInput("skills/");
+  };
+
+  const startEditSource = (source: SkillSource) => {
+    setEditingSourceId(source.id);
+    setName(source.name);
+    setUrl(source.url);
+    setRef(source.ref ?? "");
+    setWatchedPathsInput(source.watchedPaths.join(", "));
+  };
+
+  const handleSaveSource = async () => {
     if (!url.trim()) return;
     setSaving(true);
     try {
@@ -32,16 +71,17 @@ export function SourcesPanel({ sources, onRefresh, onError }: SourcesPanelProps)
         .split(",")
         .map((entry) => entry.trim())
         .filter((entry) => entry.length > 0);
-      await saveSkillSource({
-        name: name.trim() || url.trim(),
-        url: url.trim(),
-        ref: ref.trim() || null,
-        watchedPaths,
-      });
-      setName("");
-      setUrl("");
-      setRef("");
-      setWatchedPathsInput("skills/");
+      await saveSkillSource(
+        {
+          ...(editingSourceId ? { id: editingSourceId } : {}),
+          name: name.trim() || url.trim(),
+          url: url.trim(),
+          ref: ref.trim() || null,
+          watchedPaths,
+        },
+        environmentId,
+      );
+      resetForm();
       await onRefresh();
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
@@ -52,7 +92,7 @@ export function SourcesPanel({ sources, onRefresh, onError }: SourcesPanelProps)
   const handleSyncAll = async () => {
     setSyncingAll(true);
     try {
-      await syncSkillSources();
+      await syncSkillSources(undefined, environmentId);
       await onRefresh();
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
@@ -61,37 +101,40 @@ export function SourcesPanel({ sources, onRefresh, onError }: SourcesPanelProps)
   };
 
   const handleSyncOne = async (sourceId: string) => {
-    setBusySourceId(sourceId);
+    setSourceBusy(sourceId, true);
     try {
-      await syncSkillSources(sourceId);
+      await syncSkillSources(sourceId, environmentId);
       await onRefresh();
       setExpandedDiffId(sourceId);
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     }
-    setBusySourceId(null);
+    setSourceBusy(sourceId, false);
   };
 
   const handlePinOne = async (sourceId: string) => {
-    setBusySourceId(sourceId);
+    setSourceBusy(sourceId, true);
     try {
-      await pinSkillSource(sourceId);
+      await pinSkillSource(sourceId, undefined, environmentId);
       await onRefresh();
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     }
-    setBusySourceId(null);
+    setSourceBusy(sourceId, false);
   };
 
   const handleDeleteOne = async (sourceId: string) => {
-    setBusySourceId(sourceId);
+    setSourceBusy(sourceId, true);
     try {
-      await deleteSkillSource(sourceId);
+      await deleteSkillSource(sourceId, environmentId);
+      if (editingSourceId === sourceId) {
+        resetForm();
+      }
       await onRefresh();
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     }
-    setBusySourceId(null);
+    setSourceBusy(sourceId, false);
   };
 
   return (
@@ -99,7 +142,11 @@ export function SourcesPanel({ sources, onRefresh, onError }: SourcesPanelProps)
       <div className="rounded-lg border bg-card p-4">
         <div className="mb-3 flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold">Register Upstream Skill Source</h2>
+            <h2 className="text-sm font-semibold">
+              {editingSourceId
+                ? `Edit Skill Source (${editingSourceId})`
+                : "Register Upstream Skill Source"}
+            </h2>
             <p className="text-xs text-muted-foreground">
               Zero-token deterministic mirrors (blobless clones) filtered strictly to watched paths.
             </p>
@@ -107,7 +154,7 @@ export function SourcesPanel({ sources, onRefresh, onError }: SourcesPanelProps)
           <Button
             size="sm"
             variant="outline"
-            disabled={syncingAll || sources.length === 0}
+            disabled={syncingAll || busySourceIds.size > 0 || sources.length === 0}
             onClick={() => {
               void handleSyncAll();
             }}
@@ -143,12 +190,18 @@ export function SourcesPanel({ sources, onRefresh, onError }: SourcesPanelProps)
               size="sm"
               disabled={saving || !url.trim()}
               onClick={() => {
-                void handleAddSource();
+                void handleSaveSource();
               }}
             >
               <PlusIcon className="size-3.5" />
-              {saving ? "Saving..." : "Add"}
+              {saving ? "Saving..." : editingSourceId ? "Update" : "Add"}
             </Button>
+            {editingSourceId ? (
+              <Button size="sm" variant="ghost" onClick={resetForm}>
+                <XIcon className="size-3.5" />
+                Cancel
+              </Button>
+            ) : null}
           </div>
         </div>
       </div>
@@ -161,7 +214,7 @@ export function SourcesPanel({ sources, onRefresh, onError }: SourcesPanelProps)
         <div className="flex flex-col gap-3">
           {sources.map((entry) => {
             const { source, delta } = entry;
-            const isBusy = busySourceId === source.id;
+            const isBusy = syncingAll || busySourceIds.has(source.id);
             const hasWatchedChanges = delta?.hasChanges === true;
             const isExpanded = expandedDiffId === source.id;
 
@@ -174,7 +227,11 @@ export function SourcesPanel({ sources, onRefresh, onError }: SourcesPanelProps)
                       <Badge variant="outline" size="sm">
                         {source.id}
                       </Badge>
-                      {hasWatchedChanges ? (
+                      {delta?.error ? (
+                        <Badge variant="error" size="sm">
+                          Sync error
+                        </Badge>
+                      ) : hasWatchedChanges ? (
                         <Badge variant="warning" size="sm">
                           {delta.changedFiles.length} watched changes
                         </Badge>
@@ -240,6 +297,15 @@ export function SourcesPanel({ sources, onRefresh, onError }: SourcesPanelProps)
                         {isExpanded ? "Hide Diff" : "View Diff"}
                       </Button>
                     ) : null}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={isBusy}
+                      aria-label={`Edit ${source.name}`}
+                      onClick={() => startEditSource(source)}
+                    >
+                      <PencilIcon className="size-3.5" />
+                    </Button>
                     <Button
                       size="sm"
                       variant="ghost"

@@ -670,6 +670,7 @@ export interface ProviderAdapterOpenSessionInput {
   readonly requireExistingSession?: boolean;
   readonly initialProviderItemIdentityVersion?: 2;
   readonly skillOverlay?: PersonalSkillOverlay;
+  readonly resolveSkillOverlay?: (threadId: string) => PersonalSkillOverlay | undefined;
 }
 
 export interface ProviderAdapterEnsureThreadInput {

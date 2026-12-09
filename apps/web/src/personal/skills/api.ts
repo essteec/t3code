@@ -1,7 +1,13 @@
+import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { AtomRegistry } from "effect/reactivity";
 
+import { connectionAtomRuntime } from "../../connection/runtime";
 import { readDesktopPrimaryBearerToken } from "../../environments/primary/desktopAuth";
 import { resolvePrimaryEnvironmentHttpUrl } from "../../environments/primary/target";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readPreparedConnection } from "../../state/session";
 import type {
   AgentProfile,
@@ -16,7 +22,34 @@ import type {
   ThreadSkillsResponse,
 } from "./types";
 
+async function buildDpopHeaders(
+  method: "GET" | "POST",
+  url: string,
+  accessToken: string,
+): Promise<Record<string, string>> {
+  const effect = AtomRegistry.getResult(appAtomRegistry, connectionAtomRuntime).pipe(
+    Effect.flatMap((context) =>
+      Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner).pipe(Effect.provide(context)),
+    ),
+    Effect.flatMap((signer) => {
+      if (Option.isNone(signer)) {
+        return Effect.succeed<string | null>(null);
+      }
+      return signer.value.createProof({ method, url, accessToken });
+    }),
+  );
+  const proof = await Effect.runPromise(effect);
+  if (proof === null) {
+    throw new Error("No DPoP signer is available for this remote environment.");
+  }
+  return {
+    authorization: `DPoP ${accessToken}`,
+    dpop: proof,
+  };
+}
+
 async function resolveSkillsRequestTarget(
+  method: "GET" | "POST",
   pathname: string,
   environmentId?: EnvironmentId | null,
 ): Promise<{
@@ -24,28 +57,29 @@ async function resolveSkillsRequestTarget(
   readonly headers: Record<string, string>;
   readonly credentials: RequestCredentials;
 }> {
-  if (environmentId) {
+  if (environmentId != null) {
     const prepared = readPreparedConnection(environmentId);
-    if (prepared) {
-      const base = prepared.httpBaseUrl.replace(/\/+$/, "");
-      const url = `${base}${pathname}`;
-      const auth = prepared.httpAuthorization;
-      if (auth === null) {
-        return { url, headers: {}, credentials: "include" };
-      }
-      if (auth._tag === "Bearer") {
-        return {
-          url,
-          headers: { authorization: `Bearer ${auth.token}` },
-          credentials: "omit",
-        };
-      }
+    if (!prepared) {
+      throw new Error("Target environment is not connected yet.");
+    }
+    const base = prepared.httpBaseUrl.replace(/\/+$/, "");
+    const url = `${base}${pathname}`;
+    const auth = prepared.httpAuthorization;
+    if (auth === null) {
+      return { url, headers: {}, credentials: "include" };
+    }
+    if (auth._tag === "Bearer") {
       return {
         url,
-        headers: { authorization: `Bearer ${auth.accessToken}` },
+        headers: { authorization: `Bearer ${auth.token}` },
         credentials: "omit",
       };
     }
+    return {
+      url,
+      headers: await buildDpopHeaders(method, url, auth.accessToken),
+      credentials: "omit",
+    };
   }
 
   const url = resolvePrimaryEnvironmentHttpUrl(pathname);
@@ -63,34 +97,41 @@ async function resolveSkillsRequestTarget(
 async function skillsFetch<T>(
   pathname: string,
   options?: {
-    readonly method?: "GET" | "POST" | "PUT" | "DELETE";
+    readonly method?: "GET" | "POST";
     readonly body?: unknown;
     readonly environmentId?: EnvironmentId | null | undefined;
+    readonly signal?: AbortSignal | undefined;
   },
 ): Promise<T> {
-  const target = await resolveSkillsRequestTarget(pathname, options?.environmentId);
+  const method = options?.method ?? "GET";
+  const target = await resolveSkillsRequestTarget(method, pathname, options?.environmentId);
   const headers: Record<string, string> = { ...target.headers };
   if (options?.body !== undefined) {
     headers["content-type"] = "application/json";
   }
 
   const response = await globalThis.fetch(target.url, {
-    method: options?.method ?? "GET",
+    method,
     headers,
     credentials: target.credentials,
+    ...(options?.signal ? { signal: options.signal } : {}),
     ...(options?.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
   });
 
   const text = await response.text();
   let parsed: unknown = null;
-  try {
-    parsed = text.length > 0 ? JSON.parse(text) : null;
-  } catch {
-    parsed = null;
+  let parseFailed = false;
+  if (text.length > 0) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parseFailed = true;
+    }
   }
 
   if (!response.ok) {
     const serverError =
+      !parseFailed &&
       typeof parsed === "object" &&
       parsed !== null &&
       "error" in parsed &&
@@ -100,11 +141,15 @@ async function skillsFetch<T>(
     throw new Error(serverError);
   }
 
+  if (parseFailed || text.length === 0) {
+    throw new Error("Unexpected non-JSON response from skills API.");
+  }
+
   return parsed as T;
 }
 
-export function fetchSkillsLibrary(environmentId?: EnvironmentId | null) {
-  return skillsFetch<LibrarySnapshot>("/api/skills/library", { environmentId });
+export function fetchSkillsLibrary(environmentId?: EnvironmentId | null, signal?: AbortSignal) {
+  return skillsFetch<LibrarySnapshot>("/api/skills/library", { environmentId, signal });
 }
 
 export function saveSkillSource(
@@ -126,8 +171,8 @@ export function saveSkillSource(
 
 export function deleteSkillSource(sourceId: string, environmentId?: EnvironmentId | null) {
   return skillsFetch<{ readonly removed: boolean }>(
-    `/api/skills/sources/${encodeURIComponent(sourceId)}`,
-    { method: "DELETE", environmentId },
+    `/api/skills/sources/${encodeURIComponent(sourceId)}/delete`,
+    { method: "POST", body: {}, environmentId },
   );
 }
 
@@ -155,8 +200,8 @@ export function pinSkillSource(
   });
 }
 
-export function fetchCuratedGitStatus(environmentId?: EnvironmentId | null) {
-  return skillsFetch<CuratedGitStatus>("/api/skills/git/status", { environmentId });
+export function fetchCuratedGitStatus(environmentId?: EnvironmentId | null, signal?: AbortSignal) {
+  return skillsFetch<CuratedGitStatus>("/api/skills/git/status", { environmentId, signal });
 }
 
 export function commitCuratedDiff(message: string, environmentId?: EnvironmentId | null) {
@@ -175,8 +220,8 @@ export function revertCuratedDiff(environmentId?: EnvironmentId | null) {
   });
 }
 
-export function fetchMaintainerConfig(environmentId?: EnvironmentId | null) {
-  return skillsFetch<MaintainerConfig>("/api/skills/maintainer/config", { environmentId });
+export function fetchMaintainerConfig(environmentId?: EnvironmentId | null, signal?: AbortSignal) {
+  return skillsFetch<MaintainerConfig>("/api/skills/maintainer/config", { environmentId, signal });
 }
 
 export function runSkillMaintainer(
@@ -194,9 +239,10 @@ export function runSkillMaintainer(
   });
 }
 
-export function fetchSkillProfiles(environmentId?: EnvironmentId | null) {
+export function fetchSkillProfiles(environmentId?: EnvironmentId | null, signal?: AbortSignal) {
   return skillsFetch<{ readonly profiles: ReadonlyArray<AgentProfile> }>("/api/skills/profiles", {
     environmentId,
+    signal,
   });
 }
 
@@ -221,14 +267,19 @@ export function saveSkillProfile(
 
 export function deleteSkillProfile(profileId: string, environmentId?: EnvironmentId | null) {
   return skillsFetch<{ readonly removed: boolean }>(
-    `/api/skills/profiles/${encodeURIComponent(profileId)}`,
-    { method: "DELETE", environmentId },
+    `/api/skills/profiles/${encodeURIComponent(profileId)}/delete`,
+    { method: "POST", body: {}, environmentId },
   );
 }
 
-export function fetchThreadSkills(threadId: string, environmentId?: EnvironmentId | null) {
+export function fetchThreadSkills(
+  threadId: string,
+  environmentId?: EnvironmentId | null,
+  signal?: AbortSignal,
+) {
   return skillsFetch<ThreadSkillsResponse>(`/api/skills/threads/${encodeURIComponent(threadId)}`, {
     environmentId,
+    signal,
   });
 }
 
@@ -243,7 +294,7 @@ export function updateThreadSkillsSelection(
   return skillsFetch<{ readonly selection: ThreadSkillSelection }>(
     `/api/skills/threads/${encodeURIComponent(threadId)}/selection`,
     {
-      method: "PUT",
+      method: "POST",
       body: payload,
       environmentId,
     },

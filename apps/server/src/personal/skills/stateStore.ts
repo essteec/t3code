@@ -1,10 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off - standalone Node state store for personal skills
 // @effect-diagnostics globalDate:off - standalone Node state store timestamps
 // @effect-diagnostics globalRandom:off - temp file suffix
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import { sanitizeSlug } from "./config.ts";
+import { sanitizeSlug, withKeyLock } from "./config.ts";
 import type {
   AgentProfile,
   EffectiveOverlaySnapshot,
@@ -15,11 +16,16 @@ import type {
 const PERSONAL_SKILLS_STATE_SUBDIR = "personal-skills";
 const PROFILES_FILE = "profiles.json";
 const SELECTIONS_FILE = "thread-selections.json";
-const OVERLAYS_FILE = "effective-overlays.json";
+const OVERLAYS_SUBDIR = "overlays";
 const MAX_OVERLAY_SNAPSHOTS_PER_THREAD = 25;
 
 function stateFilePath(stateDir: string, fileName: string): string {
   return NodePath.join(stateDir, PERSONAL_SKILLS_STATE_SUBDIR, fileName);
+}
+
+function threadOverlayFilePath(stateDir: string, threadId: string): string {
+  const hash = NodeCrypto.createHash("sha256").update(threadId).digest("hex").slice(0, 24);
+  return NodePath.join(stateDir, PERSONAL_SKILLS_STATE_SUBDIR, OVERLAYS_SUBDIR, `${hash}.json`);
 }
 
 async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
@@ -34,8 +40,13 @@ async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
 async function writeJsonFileAtomic(filePath: string, payload: unknown): Promise<void> {
   await NodeFSP.mkdir(NodePath.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  await NodeFSP.writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-  await NodeFSP.rename(tempPath, filePath);
+  try {
+    await NodeFSP.writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    await NodeFSP.rename(tempPath, filePath);
+  } catch (error) {
+    await NodeFSP.rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export async function listProfiles(stateDir: string): Promise<ReadonlyArray<AgentProfile>> {
@@ -58,42 +69,48 @@ export async function upsertProfile(
     readonly roleInstructions?: string;
   },
 ): Promise<AgentProfile> {
-  const name = input.name.trim();
-  if (name.length === 0) {
-    throw new Error("Profile name is required.");
-  }
-  const id = sanitizeSlug(input.id?.trim() || name);
-  if (id.length === 0) {
-    throw new Error("Profile ID must contain alphanumeric characters.");
-  }
+  const filePath = stateFilePath(stateDir, PROFILES_FILE);
+  return withKeyLock(`state:${NodePath.resolve(filePath)}`, async () => {
+    const name = input.name.trim();
+    if (name.length === 0) {
+      throw new Error("Profile name is required.");
+    }
+    const id = sanitizeSlug(input.id?.trim() || name);
+    if (id.length === 0) {
+      throw new Error("Profile ID must contain alphanumeric characters.");
+    }
 
-  const profiles = await listProfiles(stateDir);
-  const profile: AgentProfile = {
-    id,
-    name,
-    description: input.description?.trim() ?? "",
-    defaultCli: input.defaultCli ?? null,
-    defaultModel: input.defaultModel?.trim() || null,
-    skillSets: [...new Set(input.skillSets.map((s) => s.trim()).filter((s) => s.length > 0))],
-    roleInstructions: input.roleInstructions?.trim() ?? "",
-    updatedAt: new Date().toISOString(),
-  };
+    const profiles = await listProfiles(stateDir);
+    const profile: AgentProfile = {
+      id,
+      name,
+      description: input.description?.trim() ?? "",
+      defaultCli: input.defaultCli ?? null,
+      defaultModel: input.defaultModel?.trim() || null,
+      skillSets: [...new Set(input.skillSets.map((s) => s.trim()).filter((s) => s.length > 0))],
+      roleInstructions: input.roleInstructions?.trim() ?? "",
+      updatedAt: new Date().toISOString(),
+    };
 
-  const index = profiles.findIndex((entry) => entry.id === id);
-  const next =
-    index >= 0
-      ? profiles.map((entry, idx) => (idx === index ? profile : entry))
-      : [...profiles, profile];
-  await writeJsonFileAtomic(stateFilePath(stateDir, PROFILES_FILE), next);
-  return profile;
+    const index = profiles.findIndex((entry) => entry.id === id);
+    const next =
+      index >= 0
+        ? profiles.map((entry, idx) => (idx === index ? profile : entry))
+        : [...profiles, profile];
+    await writeJsonFileAtomic(filePath, next);
+    return profile;
+  });
 }
 
 export async function removeProfile(stateDir: string, profileId: string): Promise<boolean> {
-  const profiles = await listProfiles(stateDir);
-  const next = profiles.filter((entry) => entry.id !== profileId);
-  if (next.length === profiles.length) return false;
-  await writeJsonFileAtomic(stateFilePath(stateDir, PROFILES_FILE), next);
-  return true;
+  const filePath = stateFilePath(stateDir, PROFILES_FILE);
+  return withKeyLock(`state:${NodePath.resolve(filePath)}`, async () => {
+    const profiles = await listProfiles(stateDir);
+    const next = profiles.filter((entry) => entry.id !== profileId);
+    if (next.length === profiles.length) return false;
+    await writeJsonFileAtomic(filePath, next);
+    return true;
+  });
 }
 
 export async function getThreadSelection(
@@ -104,7 +121,7 @@ export async function getThreadSelection(
     stateFilePath(stateDir, SELECTIONS_FILE),
     {},
   );
-  return map[threadId] ?? null;
+  return Object.hasOwn(map, threadId) ? (map[threadId] ?? null) : null;
 }
 
 export async function setThreadSelection(
@@ -116,43 +133,50 @@ export async function setThreadSelection(
   },
 ): Promise<ThreadSkillSelection> {
   const filePath = stateFilePath(stateDir, SELECTIONS_FILE);
-  const map = await readJsonFile<Record<string, ThreadSkillSelection>>(filePath, {});
-  const selection: ThreadSkillSelection = {
-    threadId: input.threadId,
-    profileId: input.profileId,
-    skillSets: [...new Set(input.skillSets.map((s) => s.trim()).filter((s) => s.length > 0))],
-    updatedAt: new Date().toISOString(),
-  };
+  return withKeyLock(`state:${NodePath.resolve(filePath)}`, async () => {
+    const rawMap = await readJsonFile<Record<string, ThreadSkillSelection>>(filePath, {});
+    const map: Record<string, ThreadSkillSelection> = Object.assign(
+      Object.create(null) as Record<string, ThreadSkillSelection>,
+      rawMap,
+    );
+    const selection: ThreadSkillSelection = {
+      threadId: input.threadId,
+      profileId: input.profileId,
+      skillSets: [...new Set(input.skillSets.map((s) => s.trim()).filter((s) => s.length > 0))],
+      updatedAt: new Date().toISOString(),
+    };
 
-  if (selection.profileId === null && selection.skillSets.length === 0) {
-    delete map[input.threadId];
-  } else {
-    map[input.threadId] = selection;
-  }
+    if (selection.profileId === null && selection.skillSets.length === 0) {
+      delete map[input.threadId];
+    } else {
+      map[input.threadId] = selection;
+    }
 
-  await writeJsonFileAtomic(filePath, map);
-  return selection;
+    await writeJsonFileAtomic(filePath, map);
+    return selection;
+  });
 }
 
 export async function recordEffectiveOverlaySnapshot(
   stateDir: string,
   snapshot: EffectiveOverlaySnapshot,
 ): Promise<void> {
-  const filePath = stateFilePath(stateDir, OVERLAYS_FILE);
-  const map = await readJsonFile<Record<string, Array<EffectiveOverlaySnapshot>>>(filePath, {});
-  const existing = Array.isArray(map[snapshot.threadId]) ? (map[snapshot.threadId] ?? []) : [];
-  map[snapshot.threadId] = [snapshot, ...existing].slice(0, MAX_OVERLAY_SNAPSHOTS_PER_THREAD);
-  await writeJsonFileAtomic(filePath, map);
+  const filePath = threadOverlayFilePath(stateDir, snapshot.threadId);
+  await withKeyLock(`state:${NodePath.resolve(filePath)}`, async () => {
+    const existing = await readJsonFile<Array<EffectiveOverlaySnapshot>>(filePath, []);
+    const list = Array.isArray(existing) ? existing : [];
+    const next = [snapshot, ...list].slice(0, MAX_OVERLAY_SNAPSHOTS_PER_THREAD);
+    await writeJsonFileAtomic(filePath, next);
+  });
 }
 
 export async function listEffectiveOverlaySnapshots(
   stateDir: string,
   threadId: string,
 ): Promise<ReadonlyArray<EffectiveOverlaySnapshot>> {
-  const map = await readJsonFile<Record<string, Array<EffectiveOverlaySnapshot>>>(
-    stateFilePath(stateDir, OVERLAYS_FILE),
-    {},
+  const list = await readJsonFile<Array<EffectiveOverlaySnapshot>>(
+    threadOverlayFilePath(stateDir, threadId),
+    [],
   );
-  const list = map[threadId];
   return Array.isArray(list) ? list : [];
 }

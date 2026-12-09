@@ -12,5 +12,11 @@ export function PersonalThreadHeaderControls({
   environmentId,
   threadId,
 }: PersonalThreadHeaderControlsProps) {
-  return <ThreadSkillsControl environmentId={environmentId} threadId={threadId} />;
+  return (
+    <ThreadSkillsControl
+      key={`${environmentId}:${threadId}`}
+      environmentId={environmentId}
+      threadId={threadId}
+    />
+  );
 }

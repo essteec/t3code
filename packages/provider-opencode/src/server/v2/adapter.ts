@@ -5903,6 +5903,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               environment: connection.environment,
             }),
       );
+      const threadOverlay =
+        input.resolveSkillOverlay?.(turnInput.threadId) ??
+        (input.skillOverlay?.threadId === turnInput.threadId ? input.skillOverlay : undefined);
       const instructions = [
         buildRuntimeInstructions({
           agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",
@@ -5919,9 +5922,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         mcpAvailable
           ? 'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.'
           : undefined,
-        input.skillOverlay?.renderedInstructions || undefined,
-        input.skillOverlay && input.skillOverlay.skillRoots.length > 0
-          ? `<personal_skills_overlay>\n${input.skillOverlay.skillRoots
+        threadOverlay?.renderedInstructions || undefined,
+        threadOverlay?.workspaceDir
+          ? `Shared workspace root directory (UNIFY_WORKSPACE_DIR): ${threadOverlay.workspaceDir}`
+          : undefined,
+        threadOverlay && threadOverlay.skillRoots.length > 0
+          ? `<personal_skills_overlay>\n${threadOverlay.skillRoots
               .map((dir) => `- ${dir}/SKILL.md`)
               .join("\n")}\n</personal_skills_overlay>`
           : undefined,

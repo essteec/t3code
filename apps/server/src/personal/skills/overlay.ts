@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - standalone Node module for ephemeral overlay staging
 // @effect-diagnostics globalDate:off - standalone Node module timestamping
-// @effect-diagnostics extendsNativeError:off - standalone Node validation error shared with CLI
+// @effect-diagnostics extendsNativeError:off - standalone Node validation error
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -10,7 +10,7 @@ import type { PersonalSkillOverlay } from "@t3tools/provider-core/server/Provide
 
 import { resolveGlobalAgentsMdPath, resolveSkillsDir } from "./config.ts";
 import { runGit } from "./git.ts";
-import { discoverSkillSets } from "./library.ts";
+import { discoverSkillSets, readSafeContainedTextFile } from "./library.ts";
 import { getThreadSelection, listProfiles, recordEffectiveOverlaySnapshot } from "./stateStore.ts";
 import type {
   AgentProfile,
@@ -19,6 +19,10 @@ import type {
   SkillEntry,
   SkillSetEntry,
 } from "./types.ts";
+
+const OVERLAY_TEMP_PREFIX = "t3-skill-overlay-";
+const STALE_OVERLAY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+let staleSweepStarted = false;
 
 export interface ResolvedSkillAttachment {
   readonly skillSet: string;
@@ -38,6 +42,25 @@ export class PersonalSkillValidationError extends Error {
     this.name = "PersonalSkillValidationError";
     this.issues = issues;
   }
+}
+
+function sweepStaleOverlayDirsOnce(): void {
+  if (staleSweepStarted) return;
+  staleSweepStarted = true;
+  const tmpRoot = NodeOS.tmpdir();
+  const cutoff = Date.now() - STALE_OVERLAY_MAX_AGE_MS;
+  void NodeFSP.readdir(tmpRoot, { withFileTypes: true })
+    .then(async (entries) => {
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !entry.name.startsWith(OVERLAY_TEMP_PREFIX)) continue;
+        const fullPath = NodePath.join(tmpRoot, entry.name);
+        const stat = await NodeFSP.lstat(fullPath).catch(() => null);
+        if (stat && stat.mtimeMs < cutoff) {
+          await NodeFSP.rm(fullPath, { recursive: true, force: true }).catch(() => {});
+        }
+      }
+    })
+    .catch(() => {});
 }
 
 export async function validateAndResolveSkillSets(
@@ -96,18 +119,37 @@ async function readOptionalMarkdown(filePath: string): Promise<string | null> {
   }
 }
 
+async function canonicalPath(filePath: string): Promise<string> {
+  try {
+    return await NodeFSP.realpath(filePath);
+  } catch {
+    return NodePath.resolve(filePath);
+  }
+}
+
+async function areDistinctPaths(left: string, right: string): Promise<boolean> {
+  const [resolvedLeft, resolvedRight] = await Promise.all([
+    canonicalPath(left),
+    canonicalPath(right),
+  ]);
+  return resolvedLeft !== resolvedRight;
+}
+
 async function composeLayeredInstructions(input: {
+  readonly skillsDir: string;
   readonly globalAgentsMdPath: string;
   readonly workspaceRootDir: string | null;
-  readonly cwd: string | null;
+  readonly isWorktreeRun: boolean;
   readonly sets: ReadonlyArray<SkillSetEntry>;
   readonly profile: AgentProfile | null;
 }): Promise<{
   readonly renderedInstructions: string;
   readonly layers: ReadonlyArray<InstructionLayerRecord>;
+  readonly warnings: ReadonlyArray<string>;
 }> {
   const sections: string[] = [];
   const layers: InstructionLayerRecord[] = [];
+  const warnings: string[] = [];
 
   const globalInstructions = await readOptionalMarkdown(input.globalAgentsMdPath);
   if (globalInstructions !== null) {
@@ -122,11 +164,7 @@ async function composeLayeredInstructions(input: {
     });
   }
 
-  if (
-    input.workspaceRootDir !== null &&
-    input.cwd !== null &&
-    NodePath.resolve(input.workspaceRootDir) !== NodePath.resolve(input.cwd)
-  ) {
+  if (input.isWorktreeRun && input.workspaceRootDir !== null) {
     const workspaceAgentsPath = NodePath.join(input.workspaceRootDir, "AGENTS.md");
     const workspaceInstructions = await readOptionalMarkdown(workspaceAgentsPath);
     if (workspaceInstructions !== null) {
@@ -144,15 +182,22 @@ async function composeLayeredInstructions(input: {
 
   for (const set of input.sets) {
     const rulesPath = NodePath.join(set.dirPath, "rules.md");
-    const rulesContent = await readOptionalMarkdown(rulesPath);
-    if (rulesContent !== null) {
-      sections.push(`<!-- Layer 3: Skill Set "${set.name}" Rules -->\n${rulesContent}`);
-      layers.push({
-        layer: "skill-set",
-        label: `Skill Set: ${set.name}`,
-        sourcePath: rulesPath,
-        length: rulesContent.length,
-      });
+    const read = await readSafeContainedTextFile(input.skillsDir, rulesPath);
+    if (read.ok) {
+      const rulesContent = read.content.trim();
+      if (rulesContent.length > 0) {
+        sections.push(`<!-- Layer 3: Skill Set "${set.name}" Rules -->\n${rulesContent}`);
+        layers.push({
+          layer: "skill-set",
+          label: `Skill Set: ${set.name}`,
+          sourcePath: rulesPath,
+          length: rulesContent.length,
+        });
+      }
+    } else if (read.reason === "escape") {
+      warnings.push(
+        `Skipped rules.md for Skill Set "${set.name}" because its symlink resolves outside ${input.skillsDir}.`,
+      );
     }
   }
 
@@ -172,6 +217,7 @@ async function composeLayeredInstructions(input: {
   return {
     renderedInstructions: sections.join("\n\n"),
     layers,
+    warnings,
   };
 }
 
@@ -187,6 +233,7 @@ async function createSymlinkOrCopy(sourceDir: string, targetLink: string): Promi
 export interface StagedPersonalOverlay {
   readonly overlay: PersonalSkillOverlay;
   readonly snapshot: EffectiveOverlaySnapshot;
+  readonly recordSnapshot: () => Promise<void>;
   readonly cleanup: () => Promise<void>;
 }
 
@@ -199,7 +246,7 @@ async function resolveWorktreeMainRoot(cwd: string | null): Promise<string | nul
     const resolvedCommon = NodePath.resolve(cwd, commonDir);
     if (NodePath.basename(resolvedCommon) !== ".git") return null;
     const mainRoot = NodePath.dirname(resolvedCommon);
-    return NodePath.resolve(mainRoot) !== NodePath.resolve(cwd) ? mainRoot : null;
+    return (await areDistinctPaths(mainRoot, cwd)) ? mainRoot : null;
   } catch {
     return null;
   }
@@ -213,54 +260,60 @@ export async function prepareThreadPersonalOverlay(input: {
   readonly providerSessionId: string;
   readonly driver: string;
   readonly cwd: string | null;
-  readonly workspaceRootDir: string | null;
+  readonly workspaceRootDir?: string | null;
+  /** Default false so callers record snapshots only after session open succeeds. */
+  readonly recordImmediately?: boolean;
 }): Promise<StagedPersonalOverlay | null> {
+  sweepStaleOverlayDirsOnce();
+
   const effectiveWorkspaceRoot =
     input.workspaceRootDir ?? (await resolveWorktreeMainRoot(input.cwd));
   const selection = await getThreadSelection(input.stateDir, input.threadId);
   const profiles = await listProfiles(input.stateDir);
-  const profile =
-    selection?.profileId != null
-      ? (profiles.find((entry) => entry.id === selection.profileId) ?? null)
-      : null;
+  const warnings: string[] = [];
+  let profile: AgentProfile | null = null;
+  if (selection?.profileId != null) {
+    profile = profiles.find((entry) => entry.id === selection.profileId) ?? null;
+    if (profile === null) {
+      warnings.push(
+        `Assigned Agent Profile "${selection.profileId}" no longer exists and was skipped.`,
+      );
+    }
+  }
 
   const requestedSetNames = [...(profile?.skillSets ?? []), ...(selection?.skillSets ?? [])];
   const uniqueSetNames = [...new Set(requestedSetNames)];
 
   const globalAgentsMdPath = input.globalAgentsMdPath ?? resolveGlobalAgentsMdPath();
-  const hasGlobalInstructions = (await readOptionalMarkdown(globalAgentsMdPath)) !== null;
   const isWorktreeRun =
     effectiveWorkspaceRoot !== null &&
     input.cwd !== null &&
-    NodePath.resolve(effectiveWorkspaceRoot) !== NodePath.resolve(input.cwd);
-  const hasWorkspaceInstructions =
-    isWorktreeRun &&
-    effectiveWorkspaceRoot !== null &&
-    (await readOptionalMarkdown(NodePath.join(effectiveWorkspaceRoot, "AGENTS.md"))) !== null;
-
-  if (
-    uniqueSetNames.length === 0 &&
-    profile === null &&
-    !hasGlobalInstructions &&
-    !hasWorkspaceInstructions &&
-    !isWorktreeRun
-  ) {
-    return null;
-  }
+    (await areDistinctPaths(effectiveWorkspaceRoot, input.cwd));
 
   const skillsDir = input.skillsDir ?? (await resolveSkillsDir());
   const validated = await validateAndResolveSkillSets(skillsDir, uniqueSetNames);
   const composed = await composeLayeredInstructions({
+    skillsDir,
     globalAgentsMdPath,
     workspaceRootDir: effectiveWorkspaceRoot,
-    cwd: input.cwd,
+    isWorktreeRun,
     sets: validated.sets,
     profile,
   });
+  warnings.push(...composed.warnings);
+
+  if (
+    validated.skills.length === 0 &&
+    composed.renderedInstructions.length === 0 &&
+    !isWorktreeRun &&
+    warnings.length === 0
+  ) {
+    return null;
+  }
 
   const overlayId = `ovl_${NodeCrypto.randomUUID().slice(0, 12)}`;
   const tempDir = await NodeFSP.mkdtemp(
-    NodePath.join(NodeOS.tmpdir(), `t3-skill-overlay-${overlayId}-`),
+    NodePath.join(NodeOS.tmpdir(), `${OVERLAY_TEMP_PREFIX}${overlayId}-`),
   );
   const cleanup = async () => {
     await NodeFSP.rm(tempDir, { recursive: true, force: true }).catch(() => {});
@@ -273,55 +326,25 @@ export async function prepareThreadPersonalOverlay(input: {
       await NodeFSP.writeFile(instructionsFilePath, `${composed.renderedInstructions}\n`, "utf8");
     }
 
-    let claudeAddDir: string | null = null;
-    let agyAddDir: string | null = null;
-    const opencodeSkillDirs: string[] = [];
-
+    let stagedSkillsDir: string | null = null;
     if (validated.skills.length > 0) {
-      claudeAddDir = NodePath.join(tempDir, "claude");
+      stagedSkillsDir = NodePath.join(tempDir, "skills");
       for (const entry of validated.skills) {
         await createSymlinkOrCopy(
           entry.skill.dirPath,
-          NodePath.join(claudeAddDir, ".claude", "skills", entry.skill.name),
+          NodePath.join(stagedSkillsDir, entry.skill.name),
         );
       }
-
-      const opencodeSkillsParent = NodePath.join(tempDir, "opencode", "skills");
-      for (const entry of validated.skills) {
-        await createSymlinkOrCopy(
-          entry.skill.dirPath,
-          NodePath.join(opencodeSkillsParent, entry.skill.name),
-        );
-      }
-      opencodeSkillDirs.push(opencodeSkillsParent);
-    }
-
-    if (validated.skills.length > 0 || composed.renderedInstructions.length > 0) {
-      agyAddDir = NodePath.join(tempDir, "agy");
-      await NodeFSP.mkdir(agyAddDir, { recursive: true });
-      if (validated.skills.length > 0) {
-        const agySkillsRoot = NodePath.join(agyAddDir, "skills");
-        const stagedPaths: string[] = [];
-        for (const entry of validated.skills) {
-          const dest = NodePath.join(agySkillsRoot, entry.skill.name);
-          await createSymlinkOrCopy(entry.skill.dirPath, dest);
-          stagedPaths.push(dest);
-        }
-        await NodeFSP.writeFile(
-          NodePath.join(agyAddDir, "skills.json"),
-          `${JSON.stringify({ skills: stagedPaths, skillRoots: [agySkillsRoot] }, null, 2)}\n`,
-          "utf8",
-        );
-      }
-      if (composed.renderedInstructions.length > 0) {
-        const rulesDir = NodePath.join(agyAddDir, ".agent", "rules");
-        await NodeFSP.mkdir(rulesDir, { recursive: true });
-        await NodeFSP.writeFile(
-          NodePath.join(rulesDir, "personal-skills-overlay.md"),
-          `---\ntrigger: always_on\n---\n\n${composed.renderedInstructions}\n`,
-          "utf8",
-        );
-      }
+      // Native provider directory layouts inside tempDir so provider-core stays vendor-neutral:
+      // - Claude Code (--add-dir <tempDir>) reads .claude/skills/<name>/SKILL.md
+      // - Antigravity (extraRoot <tempDir>) reads .agents/skills/<name>/SKILL.md and .agents/skills.json
+      await createSymlinkOrCopy(stagedSkillsDir, NodePath.join(tempDir, ".claude", "skills"));
+      await createSymlinkOrCopy(stagedSkillsDir, NodePath.join(tempDir, ".agents", "skills"));
+      await NodeFSP.writeFile(
+        NodePath.join(tempDir, ".agents", "skills.json"),
+        `${JSON.stringify({ entries: [{ path: ".agents/skills" }] }, null, 2)}\n`,
+        "utf8",
+      );
     }
 
     const workspaceDir = isWorktreeRun ? effectiveWorkspaceRoot : null;
@@ -331,11 +354,9 @@ export async function prepareThreadPersonalOverlay(input: {
       skillSets: validated.sets.map((set) => set.name),
       skillNames: validated.skills.map((entry) => entry.skill.name),
       skillRoots: validated.skills.map((entry) => entry.skill.dirPath),
+      stagedSkillsDir,
       renderedInstructions: composed.renderedInstructions,
       instructionsFilePath,
-      claudeAddDir,
-      agyAddDir,
-      opencodeSkillDirs,
       workspaceDir,
       tempDir,
     };
@@ -357,11 +378,18 @@ export async function prepareThreadPersonalOverlay(input: {
       instructionLayers: composed.layers,
       renderedInstructions: composed.renderedInstructions,
       workspaceDir,
-      warnings: [],
+      warnings,
     };
 
-    await recordEffectiveOverlaySnapshot(input.stateDir, snapshot);
-    return { overlay, snapshot, cleanup };
+    const recordSnapshot = async () => {
+      await recordEffectiveOverlaySnapshot(input.stateDir, snapshot);
+    };
+
+    if (input.recordImmediately === true) {
+      await recordSnapshot();
+    }
+
+    return { overlay, snapshot, recordSnapshot, cleanup };
   } catch (error) {
     await cleanup();
     throw error;

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - standalone Node module shared with CLI entrypoint
+// @effect-diagnostics nodeBuiltinImport:off - standalone Node module for personal skills config
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -9,6 +9,33 @@ export const SOURCES_FILENAME = "sources.json";
 export const SYNC_LOCK_FILENAME = ".sync-lock.json";
 const RAW_DIR_NAME = "raw";
 export const COLLECTIONS_DIR_NAME = "collections";
+
+const GIT_SHA_PATTERN = /^[0-9a-f]{40,64}$/i;
+const GIT_REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const SCP_GIT_URL_PATTERN = /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s]+$/;
+
+const keyLocks = new Map<string, Promise<unknown>>();
+
+export async function withKeyLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = keyLocks.get(key) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(fn);
+  const tail = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  keyLocks.set(key, tail);
+  try {
+    return await next;
+  } finally {
+    if (keyLocks.get(key) === tail) {
+      keyLocks.delete(key);
+    }
+  }
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 function expandTilde(filePath: string): string {
   if (filePath === "~") {
@@ -75,24 +102,113 @@ export function skillsCollectionsDir(skillsDir: string): string {
 }
 
 export function sanitizeSlug(input: string): string {
-  return input
+  const cleaned = input
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    .replace(/\.{2,}/g, "-")
+    .replace(/^[.-]+|[.-]+$/g, "");
+  if (cleaned.length === 0 || cleaned === "." || cleaned === "..") {
+    return "";
+  }
+  return cleaned;
 }
 
-export function deriveMirrorFolderName(sourceId: string, repoUrl: string): string {
-  const cleanedUrl = repoUrl.replace(/\.git$/i, "").replace(/\/+$/g, "");
-  const parts = cleanedUrl.split(/[/:]/).filter((segment) => segment.length > 0);
-  if (parts.length >= 2) {
-    const candidate = sanitizeSlug(`${parts[parts.length - 2]}-${parts[parts.length - 1]}`);
-    if (candidate.length > 0) {
-      return candidate;
-    }
+export function isValidGitSha(value: string): boolean {
+  return GIT_SHA_PATTERN.test(value.trim());
+}
+
+export function assertValidGitSha(value: string, label = "SHA"): string {
+  const trimmed = value.trim();
+  if (!isValidGitSha(trimmed)) {
+    throw new Error(`Invalid git ${label}: "${value}". Expected a 40-64 character hex commit SHA.`);
   }
-  const fallback = sanitizeSlug(sourceId);
-  return fallback.length > 0 ? fallback : "source";
+  return trimmed;
+}
+
+export function assertValidGitRef(value: string): string {
+  const trimmed = value.trim();
+  if (
+    !GIT_REF_PATTERN.test(trimmed) ||
+    trimmed.includes("..") ||
+    trimmed.includes("//") ||
+    trimmed.includes("@{") ||
+    trimmed.endsWith("/") ||
+    trimmed.endsWith(".lock")
+  ) {
+    throw new Error(`Invalid git ref: "${value}".`);
+  }
+  return trimmed;
+}
+
+export function assertValidSourceUrl(
+  value: string,
+  options?: { readonly allowLocalPaths?: boolean },
+): string {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    throw new Error("Skill Source URL is required.");
+  }
+  if (trimmed.startsWith("-") || /[\r\n\0]/.test(trimmed)) {
+    throw new Error(`Invalid Skill Source URL: "${value}".`);
+  }
+  if (/^ext::/i.test(trimmed)) {
+    throw new Error("The git ext:: remote helper protocol is not allowed.");
+  }
+  const allowLocal = options?.allowLocalPaths ?? false;
+  if (/^(https?|ssh):\/\//i.test(trimmed) || SCP_GIT_URL_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
+  if (allowLocal && (/^file:\/\//i.test(trimmed) || NodePath.isAbsolute(trimmed))) {
+    return trimmed;
+  }
+  throw new Error(
+    `Unsupported Skill Source URL "${value}". Use https://, http://, ssh://, or git@host:owner/repo.`,
+  );
+}
+
+export function normalizeAndValidateWatchedPaths(
+  watchedPaths: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const normalized: string[] = [];
+  for (const rawEntry of watchedPaths) {
+    const trimmed = rawEntry.trim();
+    if (trimmed.length === 0) continue;
+    if (trimmed.includes("\0") || trimmed.startsWith("-")) {
+      throw new Error(`Invalid watched path: "${rawEntry}".`);
+    }
+    const stripped = trimmed.replace(/^\.\/+/, "");
+    if (stripped.startsWith("/") || stripped.startsWith("\\")) {
+      throw new Error(`Watched path must be repository-relative: "${rawEntry}".`);
+    }
+    const segments = stripped.split(/[\\/]+/).filter((part) => part.length > 0);
+    if (segments.length === 0 || segments.some((part) => part === "." || part === "..")) {
+      throw new Error(`Watched path cannot contain "." or ".." segments: "${rawEntry}".`);
+    }
+    normalized.push(stripped.replace(/\\/g, "/"));
+  }
+  return normalized;
+}
+
+export function deriveMirrorFolderName(sourceId: string): string {
+  const slug = sanitizeSlug(sourceId);
+  if (slug.length === 0) {
+    throw new Error(`Invalid source ID for mirror directory: "${sourceId}".`);
+  }
+  return slug;
+}
+
+export async function isRealPathInsideDir(parentDir: string, targetPath: string): Promise<boolean> {
+  try {
+    const [realParent, realTarget] = await Promise.all([
+      NodeFSP.realpath(parentDir),
+      NodeFSP.realpath(targetPath),
+    ]);
+    const relative = NodePath.relative(realParent, realTarget);
+    return relative !== "" && !relative.startsWith("..") && !NodePath.isAbsolute(relative);
+  } catch {
+    return false;
+  }
 }
 
 export async function ensureSkillsDirectoryStructure(skillsDir: string): Promise<void> {
