@@ -12,6 +12,8 @@
 
 ST Code runs local coding agents (Claude Code, Codex, OpenCode, Antigravity, Pi, and ACP agents) through a unified web, desktop, and mobile interface, with modular personal extensions isolated under `apps/server/src/personal/` and `apps/web/src/personal/`.
 
+> **Platform Support:** Personal extensions in this fork are developed and tested on **Linux (Arch Linux)**. Windows-specific code paths (such as `.cmd` shims or NTFS junctions) in personal modules are not supported.
+
 ## Branching & Syncing Upstream
 
 - `main` mirrors `upstream/main` (`pingdotgg/t3code`) cleanly.
