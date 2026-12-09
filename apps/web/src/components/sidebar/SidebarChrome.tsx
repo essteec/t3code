@@ -25,6 +25,7 @@ import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useWrappedUnopened } from "../../state/wrappedNotice";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+import { PersonalNavItems } from "../../personal/PersonalNavItems";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -359,6 +360,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             label={gt`Wrapped 2026`}
             onClick={handleWrappedClick}
           />
+          <PersonalNavItems />
         </>
       )}
       <SidebarThreadUndoNotice />

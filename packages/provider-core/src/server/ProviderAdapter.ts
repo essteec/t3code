@@ -51,10 +51,13 @@ import type * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
+import type { PersonalSkillOverlay } from "./personalSkillOverlay.ts";
 import type {
   ProviderSelectionTransitionInput,
   ProviderSelectionTransitionPlan,
 } from "./selectionTransition.ts";
+
+export type { PersonalSkillOverlay } from "./personalSkillOverlay.ts";
 
 /** The folders of a multi-folder thread besides `cwd`. Single-folder threads omit it. */
 export const ProviderAdapterRuntimeWorkspace = Schema.Struct({
@@ -666,6 +669,7 @@ export interface ProviderAdapterOpenSessionInput {
    */
   readonly requireExistingSession?: boolean;
   readonly initialProviderItemIdentityVersion?: 2;
+  readonly skillOverlay?: PersonalSkillOverlay;
 }
 
 export interface ProviderAdapterEnsureThreadInput {

@@ -1968,9 +1968,11 @@ function codexThreadRuntimeParams(input: {
   readonly backgroundCompaction: boolean;
   readonly lateBackgroundCompaction: boolean;
   readonly mcpToolRefresh: boolean;
+  readonly skillOverlay?: ProviderAdapter.PersonalSkillOverlay;
 }): {
   readonly cwd?: string;
   readonly model?: string;
+  readonly developerInstructions?: string;
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
   const { mcpSession, threadId } = input;
@@ -2009,6 +2011,9 @@ function codexThreadRuntimeParams(input: {
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
+    ...(input.skillOverlay?.renderedInstructions
+      ? { developerInstructions: input.skillOverlay.renderedInstructions }
+      : {}),
     config: {
       ...CODEX_THREAD_CONFIG,
       ...(input.mcpToolRefresh ? CODEX_MCP_TOOL_REFRESH_CONFIG : {}),
@@ -2017,6 +2022,9 @@ function codexThreadRuntimeParams(input: {
         : input.lateBackgroundCompaction && input.mcpServerNames?.defaultCompactLimit === true
           ? CODEX_LATE_BACKGROUND_COMPACTION_CONFIG
           : CODEX_BACKGROUND_COMPACTION_CONFIG),
+      ...(input.skillOverlay?.workspaceDir
+        ? { "shell_environment_policy.set.UNIFY_WORKSPACE_DIR": input.skillOverlay.workspaceDir }
+        : {}),
       ...(input.reasoningEffort === undefined
         ? {}
         : { model_reasoning_effort: input.reasoningEffort }),
@@ -10226,35 +10234,49 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ]),
               ),
               Effect.flatMap(([[mcpSession, mcpServerNames], models, backgroundCompaction]) =>
-                client
-                  .request("thread/start", {
-                    ...codexThreadRuntimeParams({
-                      backgroundCompaction,
-                      lateBackgroundCompaction: supportsCompactionThreshold,
-                      mcpToolRefresh: supportsMcpToolRefresh,
-                      threadId: threadInput.threadId,
-                      mcpSession,
-                      mcpServerNames,
-                      modelSelection: threadInput.modelSelection,
-                      runtimePolicy: threadInput.runtimePolicy,
-                      reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
-                    }),
-                    threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                      ? "subagent"
-                      : "user",
-                  })
-                  .pipe(
-                    Effect.tap((response) =>
-                      Effect.sync(() => {
-                        recordLoad(
-                          response.thread.id,
-                          mcpServerNames,
+                (input.skillOverlay && input.skillOverlay.skillRoots.length > 0
+                  ? client.raw
+                      .request("skills/extraRoots/set", {
+                        roots: [...input.skillOverlay.skillRoots],
+                      })
+                      .pipe(Effect.ignore)
+                  : Effect.void
+                ).pipe(
+                  Effect.andThen(
+                    client
+                      .request("thread/start", {
+                        ...codexThreadRuntimeParams({
                           backgroundCompaction,
-                          mcpSession !== undefined,
-                        );
-                      }),
-                    ),
+                          lateBackgroundCompaction: supportsCompactionThreshold,
+                          mcpToolRefresh: supportsMcpToolRefresh,
+                          threadId: threadInput.threadId,
+                          mcpSession,
+                          mcpServerNames,
+                          modelSelection: threadInput.modelSelection,
+                          runtimePolicy: threadInput.runtimePolicy,
+                          reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
+                          ...(input.skillOverlay === undefined
+                            ? {}
+                            : { skillOverlay: input.skillOverlay }),
+                        }),
+                        threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                          ? "subagent"
+                          : "user",
+                      })
+                      .pipe(
+                        Effect.tap((response) =>
+                          Effect.sync(() => {
+                            recordLoad(
+                              response.thread.id,
+                              mcpServerNames,
+                              backgroundCompaction,
+                              mcpSession !== undefined,
+                            );
+                          }),
+                        ),
+                      ),
                   ),
+                ),
               ),
               Effect.tap((response) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
@@ -10290,6 +10312,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
               const asyncCompaction = yield* backgroundCompactionEnabled;
+              if (input.skillOverlay && input.skillOverlay.skillRoots.length > 0) {
+                yield* client.raw
+                  .request("skills/extraRoots/set", {
+                    roots: [...input.skillOverlay.skillRoots],
+                  })
+                  .pipe(Effect.ignore);
+              }
               const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
@@ -10303,6 +10332,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     mcpServerNames,
                   ),
                   mcpServerNames,
+                  ...(input.skillOverlay === undefined ? {} : { skillOverlay: input.skillOverlay }),
                   ...(threadInput.modelSelection === undefined
                     ? {}
                     : {
