@@ -180,11 +180,16 @@ export function makeAntigravityAcpAdapterFlavor(
             );
       let profileMcpChecked = false;
       let stopProfileMcpWait: Deferred.Deferred<void> | undefined;
+      const combinedExtraRoots = [
+        ...(input.extraRoots ?? []),
+        ...(input.skillOverlay?.stagedSkillsDir ? [input.skillOverlay.tempDir] : []),
+      ];
       const runtime = yield* options
         .withProcess(
           Scope.close(scope, Exit.void),
           options.makeRuntime({
             ...input,
+            ...(combinedExtraRoots.length === 0 ? {} : { extraRoots: combinedExtraRoots }),
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
             sessionSystemPromptAppend: [

@@ -74,7 +74,10 @@ import {
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
-import { preparePersonalSessionOverlay } from "../personal/providerHooks.ts";
+import {
+  attachPersonalThreadOverlay,
+  preparePersonalSessionOverlay,
+} from "../personal/providerHooks.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
@@ -3718,6 +3721,22 @@ export const layerWithOptions = (
                     cause: `Provider ${existing.runtime.driver} does not support attaching multiple app threads to one session.`,
                   });
                 }
+                yield* attachPersonalThreadOverlay({
+                  threadId: input.threadId,
+                  providerSessionId: input.providerSessionId,
+                  driver: existing.runtime.driver,
+                  cwd: input.runtimePolicy.cwd,
+                  sessionScope: existing.scope,
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderSessionOpenError({
+                        instanceId: input.modelSelection.instanceId,
+                        providerSessionId: input.providerSessionId,
+                        cause: cause.message,
+                      }),
+                  ),
+                );
                 if (!attached) yield* agentScope.clear(input.threadId);
                 yield* ensureThreadAttached({
                   providerSessionId: input.providerSessionId,
@@ -3730,10 +3749,25 @@ export const layerWithOptions = (
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
+              const preparedOverlay = yield* preparePersonalSessionOverlay({
+                threadId: input.threadId,
+                providerSessionId: input.providerSessionId,
+                driver: adapter.driver,
+                cwd: input.runtimePolicy.cwd,
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderSessionOpenError({
+                      instanceId: input.modelSelection.instanceId,
+                      providerSessionId: input.providerSessionId,
+                      cause: cause.message,
+                    }),
+                ),
+              );
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
-              );
+              ).pipe(Effect.onError(() => preparedOverlay.cleanup));
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
               const dropReservation = Effect.sync(() => {
@@ -3742,7 +3776,10 @@ export const layerWithOptions = (
                   dropMcpCredentialReservation(input.threadId, mcpCredentialId);
                 }
               });
-              const sessionScope = yield* Scope.fork(sessionScopes);
+              const sessionScope = yield* Scope.fork(sessionScopes).pipe(
+                Effect.onError(() => preparedOverlay.cleanup),
+              );
+              yield* preparedOverlay.attachCleanup(sessionScope);
               // Keep port discovery scanning while any provider session is open, including ACP/Muse.
               if (Option.isSome(portDiscovery)) {
                 const releaseAgent = portDiscovery.value.trackAgent();
@@ -3767,23 +3804,6 @@ export const layerWithOptions = (
                   Effect.forkIn(sessionScope),
                 );
               }
-              const skillOverlay = yield* preparePersonalSessionOverlay({
-                threadId: input.threadId,
-                providerSessionId: input.providerSessionId,
-                driver: adapter.driver,
-                cwd: input.runtimePolicy.cwd,
-                workspaceRootDir: input.runtimePolicy.workspace?.folders[0]?.path ?? null,
-                sessionScope,
-              }).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderSessionOpenError({
-                      instanceId: input.modelSelection.instanceId,
-                      providerSessionId: input.providerSessionId,
-                      cause: cause.message,
-                    }),
-                ),
-              );
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -3794,7 +3814,10 @@ export const layerWithOptions = (
                     runtimePolicy: input.runtimePolicy,
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
-                    ...(skillOverlay === undefined ? {} : { skillOverlay }),
+                    ...(preparedOverlay.overlay === undefined
+                      ? {}
+                      : { skillOverlay: preparedOverlay.overlay }),
+                    resolveSkillOverlay: preparedOverlay.resolveSkillOverlay,
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),
@@ -3843,6 +3866,7 @@ export const layerWithOptions = (
                     attributes: { provider: adapter.driver, operation: "open" },
                   }),
                 );
+              yield* preparedOverlay.recordSnapshot;
               const eventSubscribers = yield* Ref.make<ReadonlyMap<number, SessionSubscriber>>(
                 new Map(),
               );

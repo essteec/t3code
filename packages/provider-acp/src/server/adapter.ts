@@ -4049,10 +4049,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           onTermination: AcpAdapterRuntimeInput["onTermination"] = () =>
             handleRuntimeTerminationAtGeneration(runtimeGeneration),
         ): AcpAdapterRuntimeInput => {
-          const combinedExtraRoots = [
-            ...(input.runtimePolicy.workspace?.extraRoots ?? []),
-            ...(input.skillOverlay?.agyAddDir ? [input.skillOverlay.agyAddDir] : []),
-          ];
           const combinedProcessEnv =
             mcpContext.processEnvironment === undefined && !input.skillOverlay?.workspaceDir
               ? undefined
@@ -4065,7 +4061,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           return {
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
             runtimePolicy: input.runtimePolicy,
-            ...(combinedExtraRoots.length === 0 ? {} : { extraRoots: combinedExtraRoots }),
+            ...(input.runtimePolicy.workspace?.extraRoots === undefined
+              ? {}
+              : { extraRoots: input.runtimePolicy.workspace.extraRoots }),
             ...(input.skillOverlay === undefined ? {} : { skillOverlay: input.skillOverlay }),
             mcpServers: mcpContext.servers,
             acpMcpServers: mcpContext.acpServers,
@@ -9922,11 +9920,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* targetRuntime.handleReadTextFile((request) =>
               clientPolicyContext.pipe(
                 Effect.flatMap(({ policy }) =>
-                  clientFileSystem.readTextFile(
-                    request,
-                    policy.cwd,
-                    policy.workspace?.extraRoots ?? [],
-                  ),
+                  clientFileSystem.readTextFile(request, policy.cwd, [
+                    ...(policy.workspace?.extraRoots ?? []),
+                    ...(input.skillOverlay
+                      ? [input.skillOverlay.tempDir, ...input.skillOverlay.skillRoots]
+                      : []),
+                  ]),
                 ),
               ),
             );

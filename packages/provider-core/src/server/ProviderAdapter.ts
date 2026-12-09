@@ -636,6 +636,7 @@ export interface ProviderAdapterOpenSessionInput {
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
   readonly skillOverlay?: PersonalSkillOverlay;
+  readonly resolveSkillOverlay?: (threadId: string) => PersonalSkillOverlay | undefined;
 }
 
 export interface ProviderAdapterEnsureThreadInput {

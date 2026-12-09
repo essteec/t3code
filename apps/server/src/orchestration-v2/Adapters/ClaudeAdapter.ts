@@ -2893,7 +2893,7 @@ export function makeClaudeQueryOptions(input: {
       ? {}
       : {
           env: {
-            ...environment,
+            ...(environment ?? process.env),
             ...(input.skillOverlay?.workspaceDir
               ? { UNIFY_WORKSPACE_DIR: input.skillOverlay.workspaceDir }
               : {}),
@@ -2961,7 +2961,7 @@ export function makeClaudeQueryOptions(input: {
     ...(input.workspace?.extraRoots ?? []),
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
     ...claudeLaunchArgDirectories(input.settings?.launchArgs),
-    ...(input.skillOverlay?.claudeAddDir ? [input.skillOverlay.claudeAddDir] : []),
+    ...(input.skillOverlay?.stagedSkillsDir ? [input.skillOverlay.tempDir] : []),
   ];
   const withDirectories =
     additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
