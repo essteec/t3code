@@ -1,3 +1,5 @@
+> **Personal Fork Notice:** Read [PERSONAL_AGENTS.md](PERSONAL_AGENTS.md) first. Its fork-isolation, platform, and scope rules override conflicting upstream defaults for code under `*/personal/`.
+
 # T3 Code
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
