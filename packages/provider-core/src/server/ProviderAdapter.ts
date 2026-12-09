@@ -2,6 +2,9 @@
 import * as NodeCrypto from "node:crypto";
 
 import type { OrchestrationV2HistoricalMessage } from "@t3tools/contracts";
+import type { PersonalSkillOverlay } from "./personalSkillOverlay.ts";
+
+export type { PersonalSkillOverlay } from "./personalSkillOverlay.ts";
 import {
   type AgentFeedbackMode,
   ChatAttachment,
@@ -632,6 +635,7 @@ export interface ProviderAdapterOpenSessionInput {
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
+  readonly skillOverlay?: PersonalSkillOverlay;
 }
 
 export interface ProviderAdapterEnsureThreadInput {

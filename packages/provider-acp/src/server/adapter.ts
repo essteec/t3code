@@ -279,6 +279,7 @@ export interface AcpAdapterRuntimeInput {
   readonly cwd: string;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly extraRoots?: ReadonlyArray<string>;
+  readonly skillOverlay?: ProviderAdapter.PersonalSkillOverlay;
   readonly mcpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
@@ -4048,18 +4049,28 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           onTermination: AcpAdapterRuntimeInput["onTermination"] = () =>
             handleRuntimeTerminationAtGeneration(runtimeGeneration),
         ): AcpAdapterRuntimeInput => {
+          const combinedExtraRoots = [
+            ...(input.runtimePolicy.workspace?.extraRoots ?? []),
+            ...(input.skillOverlay?.agyAddDir ? [input.skillOverlay.agyAddDir] : []),
+          ];
+          const combinedProcessEnv =
+            mcpContext.processEnvironment === undefined && !input.skillOverlay?.workspaceDir
+              ? undefined
+              : {
+                  ...mcpContext.processEnvironment,
+                  ...(input.skillOverlay?.workspaceDir
+                    ? { UNIFY_WORKSPACE_DIR: input.skillOverlay.workspaceDir }
+                    : {}),
+                };
           return {
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
             runtimePolicy: input.runtimePolicy,
-            ...(input.runtimePolicy.workspace === undefined
-              ? {}
-              : { extraRoots: input.runtimePolicy.workspace.extraRoots }),
+            ...(combinedExtraRoots.length === 0 ? {} : { extraRoots: combinedExtraRoots }),
+            ...(input.skillOverlay === undefined ? {} : { skillOverlay: input.skillOverlay }),
             mcpServers: mcpContext.servers,
             acpMcpServers: mcpContext.acpServers,
             httpMcpServers: mcpContext.httpServers,
-            ...(mcpContext.processEnvironment === undefined
-              ? {}
-              : { processEnvironment: mcpContext.processEnvironment }),
+            ...(combinedProcessEnv === undefined ? {} : { processEnvironment: combinedProcessEnv }),
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
             interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
             clientCapabilities: {

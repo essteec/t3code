@@ -74,6 +74,7 @@ import {
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { preparePersonalSessionOverlay } from "../personal/providerHooks.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
@@ -3766,6 +3767,23 @@ export const layerWithOptions = (
                   Effect.forkIn(sessionScope),
                 );
               }
+              const skillOverlay = yield* preparePersonalSessionOverlay({
+                threadId: input.threadId,
+                providerSessionId: input.providerSessionId,
+                driver: adapter.driver,
+                cwd: input.runtimePolicy.cwd,
+                workspaceRootDir: input.runtimePolicy.workspace?.folders[0]?.path ?? null,
+                sessionScope,
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderSessionOpenError({
+                      instanceId: input.modelSelection.instanceId,
+                      providerSessionId: input.providerSessionId,
+                      cause: cause.message,
+                    }),
+                ),
+              );
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -3776,6 +3794,7 @@ export const layerWithOptions = (
                     runtimePolicy: input.runtimePolicy,
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
+                    ...(skillOverlay === undefined ? {} : { skillOverlay }),
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),

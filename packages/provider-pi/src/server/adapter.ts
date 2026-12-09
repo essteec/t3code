@@ -498,13 +498,24 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       const startConnection = Effect.fnUntraced(function* (sessionPath?: string) {
         const connectionScope = yield* Scope.fork(scope, "sequential");
         return yield* Effect.gen(function* () {
+          const overlayArgs = input.skillOverlay
+            ? [
+                ...(input.skillOverlay.instructionsFilePath
+                  ? ["--append-system-prompt", input.skillOverlay.instructionsFilePath]
+                  : []),
+                ...input.skillOverlay.skillRoots.flatMap((dir) => ["--skill", dir]),
+              ]
+            : [];
           const launch = buildPiRpcLaunch({
-            launchArgs: resolvedLaunchArgs.args,
+            launchArgs: [...resolvedLaunchArgs.args, ...overlayArgs],
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
             environment: {
               ...options.environment,
               ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
               T3CODE_THREAD_ID: input.threadId,
+              ...(input.skillOverlay?.workspaceDir
+                ? { UNIFY_WORKSPACE_DIR: input.skillOverlay.workspaceDir }
+                : {}),
             },
             mcpSession,
             extensionPath,
