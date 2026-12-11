@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - standalone Node module for personal skills config
+/* oxlint-disable effecttsgo/node-builtin-import -- standalone Node module for personal skills config */
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

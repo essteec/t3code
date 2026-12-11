@@ -1,6 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - standalone Node module for ephemeral overlay staging
-// @effect-diagnostics globalDate:off - standalone Node module timestamping
-// @effect-diagnostics extendsNativeError:off - standalone Node validation error
+/* oxlint-disable effecttsgo/node-builtin-import -- standalone Node module for ephemeral overlay staging */
+/* oxlint-disable effecttsgo/global-date -- standalone Node module timestamping */
+/* oxlint-disable effecttsgo/extends-native-error -- standalone Node validation error */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

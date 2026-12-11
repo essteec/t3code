@@ -1,6 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - standalone Node state store for personal skills
-// @effect-diagnostics globalDate:off - standalone Node state store timestamps
-// @effect-diagnostics globalRandom:off - temp file suffix
+/* oxlint-disable effecttsgo/node-builtin-import -- standalone Node state store for personal skills */
+/* oxlint-disable effecttsgo/global-date -- standalone Node state store timestamps */
+/* oxlint-disable effecttsgo/global-random -- temp file suffix */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
