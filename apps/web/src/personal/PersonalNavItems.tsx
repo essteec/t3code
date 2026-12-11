@@ -21,11 +21,11 @@ export function PersonalNavItems() {
     <SidebarMenuItem className="shrink-0">
       <SharedTooltipTrigger
         render={
-          <SidebarMenuButton aria-label="Curated Skills" onClick={handleSkillsClick} size="icon">
+          <SidebarMenuButton aria-label="Agents & Skills" onClick={handleSkillsClick} size="icon">
             <BookMarkedIcon />
           </SidebarMenuButton>
         }
-        label="Curated Skills"
+        label="Agents & Skills"
       />
     </SidebarMenuItem>
   );
