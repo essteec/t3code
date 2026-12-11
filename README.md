@@ -4,23 +4,77 @@
   <img src="./assets/personal/st-icon.png" width="96" height="96" alt="ST Code icon" />
 </p>
 
-<h1 align="center">ST Code</h1>
+<h1 align="center">ST Code (unofficial fork of T3 Code)</h1>
 
-<p align="center">Personal coding-agent control plane (unofficial fork based on the T3 Code source code).</p>
+<p align="center">Personal coding-agent control plane built on top of T3 Code — with curated skills, reusable Markdown agents, and zero-pollution ephemeral overlays.</p>
 
-## About This Fork
+## Why This Fork Exists
 
-ST Code runs local coding agents (Claude Code, Codex, OpenCode, Antigravity, Pi, and ACP agents) through a unified web, desktop, and mobile interface, with modular personal extensions isolated under `apps/server/src/personal/` and `apps/web/src/personal/`.
+[T3 Code](https://github.com/pingdotgg/t3code) moves fast and already nails the hard parts of running multiple coding agents (Claude Code, Codex, OpenCode, Antigravity, Pi, and ACP agents) across web and desktop, locally or remotely.
 
-> **Platform Support:** Personal extensions in this fork are developed and tested on **Linux (Arch Linux)**. Windows-specific code paths (such as `.cmd` shims or NTFS junctions) in personal modules are not supported.
+I created **ST Code** as a public personal fork so I can layer my own day-to-day agent workflows on top of it—without opening noisy upstream PRs, without polluting my repositories with symlinks or dotfiles, and without getting stuck on an old snapshot. The guiding rule of this fork is simple: **stay genuinely up to date with `upstream/main`** by keeping personal features cleanly isolated and touching upstream files only at the thinnest possible seams.
 
-## Branching & Syncing Upstream
+> **Platform note:** Personal extensions in this fork are built and tested on **Linux (Arch Linux)** for web, Electron desktop, and remote/relay usage. Windows-specific paths (such as `.cmd` shims or NTFS junctions) in personal modules are intentionally omitted.
+
+## What's Added Since Forking
+
+### 1. Curated Skill Management (`~/.unify/skills/`)
+
+- **Deterministic, zero-token upstream mirroring:** Track upstream skill repositories via blobless git clones (`raw/`), filtered strictly to watched paths, and pinned in `.sync-lock.json` so you only review real changes.
+- **Curated Skill Sets (`collections/<set-name>/`):** Organize skills into named bundles with optional always-on `rules.md` and `SOURCES.md` provenance.
+- **Locked Skill Maintainer:** Run a chosen CLI (`claude-code`, `codex`, `opencode`, `agy`, `pi`) strictly scoped to `~/.unify/skills/` with a built-in git diff preview and collections-only **Commit / Revert** workflow.
+
+### 2. Ephemeral, Additive Overlays (Zero Worktree Pollution)
+
+- **Nothing written into your repos or global CLI configs:** Per-session skills and instructions are staged ephemerally in `os.tmpdir()` and cleaned up automatically when the session closes.
+- **4 deterministic instruction layers:** User global (`~/.unify/AGENTS.md`) → workspace root (`AGENTS.md` on worktree runs) → attached Skill Set `rules.md` → selected Agent role instructions.
+- **Concurrent agents in the same worktree:** Multiple threads/agents can share one worktree without clobbering each other's overlays.
+- **Effective Overlay Inspector:** Every thread records a read-only snapshot of the exact Agent, Skill Sets, skill paths, instruction layers, and rendered instructions delivered to the model.
+
+### 3. Personal Agents (`~/.unify/agents/<id>.md`)
+
+- **Zero built-in agents or skills:** Everything starts empty—you define your own reusable presets (e.g., `build-agent`, `code-review`, `security-audit`) as human-editable, git-friendly Markdown files with YAML frontmatter.
+- **One-click defaults, per-thread freedom:** An Agent bundles default `skill_sets`, Layer 4 Markdown role instructions, and optional `runtime_mode`, `workspace_mode` (`local` / `worktree`), `provider`, and `model`.
+- **Upgraded `Agent & Skills` thread control:** Picking an Agent applies its defaults to the thread while still letting you add/remove individual Skill Sets or override permissions/model for that thread alone without mutating the saved Agent file. Uncustomized threads automatically track future edits to the Agent file.
+- **Graceful validation:** Malformed YAML frontmatter or broken files surface clear warnings without crashing or hiding valid Agents.
+
+## Added Directories & Isolation Intent
+
+To keep rebasing against upstream `main` low-friction, 95%+ of personal code lives inside dedicated `personal/` roots—avoiding high-churn shared files like `packages/contracts`, the 11 i18n JSON catalogs, `pnpm-lock.yaml`, `package.json`, SQLite migrations, and CORS config:
+
+| Path                        | Purpose                                                                                                                                                                                                                                                                                               |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/server/src/personal/` | Personal backend modules: `skills/` (git mirror sync, curated library, locked maintainer, ephemeral overlay staging, sidecar state store, `/api/skills/*`), `agents/` (Markdown/YAML store & `/api/agents/*`), `routes.ts` (single HTTP mount seam), and `providerHooks.ts` (overlay lifecycle seam). |
+| `apps/web/src/personal/`    | Personal frontend views: `skills/` (`/skills` Agents & Skills page, Sources, Skill Sets, Maintainer, upgraded `Agent & Skills` thread header popover + overlay inspector), `agents/` (Agents CRUD panel & provider/model mapping), `PersonalNavItems.tsx`, and `PersonalThreadHeaderControls.tsx`.    |
+| `scripts/personal/`         | Maintenance utilities for the fork (including `apply-brand-icons.sh` to regenerate all desktop/web/mobile icons after upstream asset updates).                                                                                                                                                        |
+| `assets/personal/`          | Source ST Code icon and branding assets.                                                                                                                                                                                                                                                              |
+| `docs/personal/`            | Fork-specific guides (including the full Arch Linux & Android installation guide).                                                                                                                                                                                                                    |
+| `PERSONAL_AGENTS.md`        | Fork-specific engineering and isolation rules for coding/review agents working on this repo.                                                                                                                                                                                                          |
+
+At runtime, user data for personal features lives outside the repo in `~/.unify/skills/` and `~/.unify/agents/` (configurable via `UNIFY_HOME`, `UNIFY_SKILLS_DIR`, `UNIFY_AGENTS_DIR`, or `~/.unify/config.json`), with per-thread selections and overlay snapshots stored in the server's sidecar state directory (`<stateDir>/personal-skills/`).
+
+## Quick Install (Arch Linux)
+
+Build and run the Linux desktop AppImage:
+
+```bash
+sudo pacman -S --needed base-devel libsecret pkgconf imagemagick gtk3 nss alsa-lib mesa fuse2 rustup
+rustup default stable && rustup target add x86_64-unknown-linux-gnu
+curl -fsSL https://vite.plus | bash   # installs vp (pinned Node + pnpm)
+
+git clone https://github.com/essteec/t3code.git && cd t3code
+git checkout master && vp i
+vp run dist:desktop:linux             # outputs release/*.AppImage
+```
+
+- **Full installation guide:** See **[docs/personal/install.md](./docs/personal/install.md)** for replacing an existing T3 Code AUR install safely, setting up the `.desktop` launcher, running headless server+web mode, **using the official T3 Code mobile app vs. building a standalone ST Code Android APK locally**, and configuring `~/.unify/`.
+
+## Keeping Up to Date with Upstream
 
 - `main` mirrors `upstream/main` (`pingdotgg/t3code`) cleanly.
-- `master` holds the personal branding layer and README.
-- Feature branches (such as `feat/personal-skills`) diverge from `master` with minimal seams into upstream files.
+- `master` stacks the ST Code branding layer and merged personal features linearly on top of `main`.
 
-To regenerate all app/web/mobile icons from `assets/personal/st-icon.png` (or a new source image) after an upstream rebase:
+To regenerate all app/web/mobile icons from `assets/personal/st-icon.png` after an upstream rebase:
 
 ```bash
 bash scripts/personal/apply-brand-icons.sh
@@ -29,7 +83,7 @@ bash scripts/personal/apply-brand-icons.sh
 ## Development
 
 ```bash
-pnpm install
+vp i
 vp run dev
 ```
 
