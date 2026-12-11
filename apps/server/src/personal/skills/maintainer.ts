@@ -1,6 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - standalone Node runner for locked Skill Maintainer
-// @effect-diagnostics globalDate:off - standalone Node runner timing
-// @effect-diagnostics globalTimers:off - standalone Node process timeout and SIGKILL grace timer
+/* oxlint-disable effecttsgo/node-builtin-import -- standalone Node runner for locked Skill Maintainer */
+/* oxlint-disable effecttsgo/global-date -- standalone Node runner timing */
+/* oxlint-disable effecttsgo/global-timers -- standalone Node process timeout and SIGKILL grace timer */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

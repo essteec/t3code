@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - standalone Node git helper for personal skills
+/* oxlint-disable effecttsgo/node-builtin-import -- standalone Node git helper for personal skills */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

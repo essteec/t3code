@@ -1,6 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - standalone Node module for personal skills library
-// @effect-diagnostics globalDate:off - standalone Node module timestamping
-// @effect-diagnostics globalRandom:off - temp file suffix
+/* oxlint-disable effecttsgo/node-builtin-import -- standalone Node module for personal skills library */
+/* oxlint-disable effecttsgo/global-date -- standalone Node module timestamping */
+/* oxlint-disable effecttsgo/global-random -- temp file suffix */
 import type * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
