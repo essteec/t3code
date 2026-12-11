@@ -8,12 +8,13 @@ import * as NodePath from "node:path";
 
 import type { PersonalSkillOverlay } from "@t3tools/provider-core/server/ProviderAdapter";
 
-import { resolveGlobalAgentsMdPath, resolveSkillsDir } from "./config.ts";
+import { getAgentById } from "../agents/store.ts";
+import type { PersonalAgent } from "../agents/types.ts";
+import { resolveAgentsDir, resolveGlobalAgentsMdPath, resolveSkillsDir } from "./config.ts";
 import { runGit } from "./git.ts";
 import { discoverSkillSets, readSafeContainedTextFile } from "./library.ts";
-import { getThreadSelection, listProfiles, recordEffectiveOverlaySnapshot } from "./stateStore.ts";
+import { getThreadSelection, recordEffectiveOverlaySnapshot } from "./stateStore.ts";
 import type {
-  AgentProfile,
   EffectiveOverlaySnapshot,
   InstructionLayerRecord,
   SkillEntry,
@@ -141,7 +142,7 @@ async function composeLayeredInstructions(input: {
   readonly workspaceRootDir: string | null;
   readonly isWorktreeRun: boolean;
   readonly sets: ReadonlyArray<SkillSetEntry>;
-  readonly profile: AgentProfile | null;
+  readonly agent: PersonalAgent | null;
 }): Promise<{
   readonly renderedInstructions: string;
   readonly layers: ReadonlyArray<InstructionLayerRecord>;
@@ -201,15 +202,15 @@ async function composeLayeredInstructions(input: {
     }
   }
 
-  if (input.profile !== null && input.profile.roleInstructions.trim().length > 0) {
-    const roleText = input.profile.roleInstructions.trim();
+  if (input.agent !== null && input.agent.roleInstructions.trim().length > 0) {
+    const roleText = input.agent.roleInstructions.trim();
     sections.push(
-      `<!-- Layer 4: Agent Profile "${input.profile.name}" Role Instructions -->\n${roleText}`,
+      `<!-- Layer 4: Agent "${input.agent.name}" Role Instructions (${input.agent.filePath}) -->\n${roleText}`,
     );
     layers.push({
-      layer: "profile",
-      label: `Agent Profile: ${input.profile.name}`,
-      sourcePath: null,
+      layer: "agent",
+      label: `Agent: ${input.agent.name}`,
+      sourcePath: input.agent.filePath,
       length: roleText.length,
     });
   }
@@ -255,6 +256,7 @@ async function resolveWorktreeMainRoot(cwd: string | null): Promise<string | nul
 export async function prepareThreadPersonalOverlay(input: {
   readonly stateDir: string;
   readonly skillsDir?: string;
+  readonly agentsDir?: string;
   readonly globalAgentsMdPath?: string;
   readonly threadId: string;
   readonly providerSessionId: string;
@@ -269,19 +271,25 @@ export async function prepareThreadPersonalOverlay(input: {
   const effectiveWorkspaceRoot =
     input.workspaceRootDir ?? (await resolveWorktreeMainRoot(input.cwd));
   const selection = await getThreadSelection(input.stateDir, input.threadId);
-  const profiles = await listProfiles(input.stateDir);
   const warnings: string[] = [];
-  let profile: AgentProfile | null = null;
-  if (selection?.profileId != null) {
-    profile = profiles.find((entry) => entry.id === selection.profileId) ?? null;
-    if (profile === null) {
+  let agent: PersonalAgent | null = null;
+  if (selection?.agentId != null) {
+    const agentsDir = input.agentsDir ?? (await resolveAgentsDir());
+    const lookup = await getAgentById(agentsDir, selection.agentId);
+    agent = lookup.agent;
+    if (lookup.issue !== null) {
       warnings.push(
-        `Assigned Agent Profile "${selection.profileId}" no longer exists and was skipped.`,
+        `Assigned Agent "${selection.agentId}" failed validation and was skipped: ${lookup.issue.message}`,
       );
+    } else if (agent === null) {
+      warnings.push(`Assigned Agent "${selection.agentId}" no longer exists and was skipped.`);
     }
   }
 
-  const requestedSetNames = [...(profile?.skillSets ?? []), ...(selection?.skillSets ?? [])];
+  const requestedSetNames =
+    selection?.skillSetsCustomized === true
+      ? selection.skillSets
+      : [...(agent?.skillSets ?? []), ...(selection?.skillSets ?? [])];
   const uniqueSetNames = [...new Set(requestedSetNames)];
 
   const globalAgentsMdPath = input.globalAgentsMdPath ?? resolveGlobalAgentsMdPath();
@@ -298,7 +306,7 @@ export async function prepareThreadPersonalOverlay(input: {
     workspaceRootDir: effectiveWorkspaceRoot,
     isWorktreeRun,
     sets: validated.sets,
-    profile,
+    agent,
   });
   warnings.push(...composed.warnings);
 
@@ -306,7 +314,8 @@ export async function prepareThreadPersonalOverlay(input: {
     validated.skills.length === 0 &&
     composed.renderedInstructions.length === 0 &&
     !isWorktreeRun &&
-    warnings.length === 0
+    warnings.length === 0 &&
+    agent === null
   ) {
     return null;
   }
@@ -367,8 +376,9 @@ export async function prepareThreadPersonalOverlay(input: {
       providerSessionId: input.providerSessionId,
       driver: input.driver,
       createdAt: new Date().toISOString(),
-      profileId: profile?.id ?? null,
-      profileName: profile?.name ?? null,
+      agentId: agent?.id ?? null,
+      agentName: agent?.name ?? null,
+      agentDefaultSkillSets: agent?.skillSets ?? [],
       skillSets: overlay.skillSets,
       skills: validated.skills.map((entry) => ({
         name: entry.skill.name,

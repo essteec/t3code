@@ -25,10 +25,7 @@ import {
 import {
   getThreadSelection,
   listEffectiveOverlaySnapshots,
-  listProfiles,
-  removeProfile,
   setThreadSelection,
-  upsertProfile,
 } from "./stateStore.ts";
 
 const NO_STORE_HEADERS = { "cache-control": "no-store" } as const;
@@ -309,67 +306,6 @@ const maintainerRunRoute = HttpRouter.add(
   }),
 );
 
-const listProfilesRoute = HttpRouter.add(
-  "GET",
-  "/api/skills/profiles",
-  Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
-    const config = yield* ServerConfig.ServerConfig;
-    return yield* runAsync(() => listProfiles(config.stateDir)).pipe(
-      Effect.map((profiles) => jsonResponse({ profiles })),
-      Effect.catch((error) => Effect.succeed(errorResponse(error, 500))),
-    );
-  }),
-);
-
-const upsertProfileRoute = HttpRouter.add(
-  "POST",
-  "/api/skills/profiles",
-  Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
-    const config = yield* ServerConfig.ServerConfig;
-    const body = yield* readJsonBody;
-    if (body === null) {
-      return errorResponse("Invalid JSON body.", 400);
-    }
-    const skillSets = Array.isArray(body.skillSets)
-      ? body.skillSets.filter((item): item is string => typeof item === "string")
-      : [];
-    return yield* runAsync(() =>
-      upsertProfile(config.stateDir, {
-        ...(typeof body.id === "string" ? { id: body.id } : {}),
-        name: typeof body.name === "string" ? body.name : "",
-        description: typeof body.description === "string" ? body.description : "",
-        defaultCli: isSupportedMaintainerCli(body.defaultCli) ? body.defaultCli : null,
-        defaultModel: typeof body.defaultModel === "string" ? body.defaultModel : null,
-        skillSets,
-        roleInstructions: typeof body.roleInstructions === "string" ? body.roleInstructions : "",
-      }),
-    ).pipe(
-      Effect.map((profile) => jsonResponse({ profile })),
-      Effect.catch((error) => Effect.succeed(errorResponse(error, 400))),
-    );
-  }),
-);
-
-const deleteProfileRoute = HttpRouter.add(
-  "POST",
-  "/api/skills/profiles/:profileId/delete",
-  Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
-    const config = yield* ServerConfig.ServerConfig;
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const profileId = readPathSegment(request.url, "/api/skills/profiles/", "/delete");
-    if (!profileId) {
-      return errorResponse("Missing profileId.", 400);
-    }
-    return yield* runAsync(() => removeProfile(config.stateDir, profileId)).pipe(
-      Effect.map((removed) => jsonResponse({ removed })),
-      Effect.catch((error) => Effect.succeed(errorResponse(error, 400))),
-    );
-  }),
-);
-
 const getThreadSkillsRoute = HttpRouter.add(
   "GET",
   "/api/skills/threads/:threadId",
@@ -390,8 +326,9 @@ const getThreadSkillsRoute = HttpRouter.add(
         threadId,
         selection: selection ?? {
           threadId,
-          profileId: null,
+          agentId: null,
           skillSets: [],
+          skillSetsCustomized: false,
           updatedAt: "",
         },
         overlays,
@@ -418,18 +355,20 @@ const setThreadSkillsRoute = HttpRouter.add(
     if (body === null) {
       return errorResponse("Invalid JSON body.", 400);
     }
-    const profileId =
-      typeof body.profileId === "string" && body.profileId.trim().length > 0
-        ? body.profileId.trim()
+    const agentId =
+      typeof body.agentId === "string" && body.agentId.trim().length > 0
+        ? body.agentId.trim()
         : null;
     const skillSets = Array.isArray(body.skillSets)
       ? body.skillSets.filter((item): item is string => typeof item === "string")
       : [];
+    const skillSetsCustomized = body.skillSetsCustomized === true;
     return yield* runAsync(() =>
       setThreadSelection(config.stateDir, {
         threadId,
-        profileId,
+        agentId,
         skillSets,
+        skillSetsCustomized,
       }),
     ).pipe(
       Effect.map((selection) => jsonResponse({ selection })),
@@ -449,9 +388,6 @@ export const layer = Layer.mergeAll(
   gitRevertRoute,
   maintainerConfigRoute,
   maintainerRunRoute,
-  listProfilesRoute,
-  upsertProfileRoute,
-  deleteProfileRoute,
   getThreadSkillsRoute,
   setThreadSkillsRoute,
 );

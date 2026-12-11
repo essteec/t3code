@@ -93,26 +93,16 @@ export interface MaintainerRunResult {
   readonly durationMs: number;
 }
 
-export interface AgentProfile {
-  readonly id: string;
-  readonly name: string;
-  readonly description: string;
-  readonly defaultCli: PersonalMaintainerCli | null;
-  readonly defaultModel: string | null;
-  readonly skillSets: ReadonlyArray<string>;
-  readonly roleInstructions: string;
-  readonly updatedAt: string;
-}
-
 export interface ThreadSkillSelection {
   readonly threadId: string;
-  readonly profileId: string | null;
+  readonly agentId: string | null;
   readonly skillSets: ReadonlyArray<string>;
+  readonly skillSetsCustomized: boolean;
   readonly updatedAt: string;
 }
 
 export interface InstructionLayerRecord {
-  readonly layer: "global" | "workspace" | "skill-set" | "profile";
+  readonly layer: "global" | "workspace" | "skill-set" | "agent";
   readonly label: string;
   readonly sourcePath: string | null;
   readonly length: number;
@@ -124,8 +114,9 @@ export interface EffectiveOverlaySnapshot {
   readonly providerSessionId: string;
   readonly driver: string;
   readonly createdAt: string;
-  readonly profileId: string | null;
-  readonly profileName: string | null;
+  readonly agentId: string | null;
+  readonly agentName: string | null;
+  readonly agentDefaultSkillSets: ReadonlyArray<string>;
   readonly skillSets: ReadonlyArray<string>;
   readonly skills: ReadonlyArray<{
     readonly name: string;
