@@ -10,7 +10,6 @@ import { resolvePrimaryEnvironmentHttpUrl } from "../../environments/primary/tar
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readPreparedConnection } from "../../state/session";
 import type {
-  AgentProfile,
   CuratedGitStatus,
   LibrarySnapshot,
   MaintainerConfig,
@@ -94,7 +93,7 @@ async function resolveSkillsRequestTarget(
   return { url, headers: {}, credentials: "include" };
 }
 
-async function skillsFetch<T>(
+export async function personalFetch<T>(
   pathname: string,
   options?: {
     readonly method?: "GET" | "POST";
@@ -142,14 +141,14 @@ async function skillsFetch<T>(
   }
 
   if (parseFailed || text.length === 0) {
-    throw new Error("Unexpected non-JSON response from skills API.");
+    throw new Error("Unexpected non-JSON response from personal API.");
   }
 
   return parsed as T;
 }
 
 export function fetchSkillsLibrary(environmentId?: EnvironmentId | null, signal?: AbortSignal) {
-  return skillsFetch<LibrarySnapshot>("/api/skills/library", { environmentId, signal });
+  return personalFetch<LibrarySnapshot>("/api/skills/library", { environmentId, signal });
 }
 
 export function saveSkillSource(
@@ -162,7 +161,7 @@ export function saveSkillSource(
   },
   environmentId?: EnvironmentId | null,
 ) {
-  return skillsFetch<{ readonly source: SkillSource }>("/api/skills/sources", {
+  return personalFetch<{ readonly source: SkillSource }>("/api/skills/sources", {
     method: "POST",
     body: payload,
     environmentId,
@@ -170,14 +169,14 @@ export function saveSkillSource(
 }
 
 export function deleteSkillSource(sourceId: string, environmentId?: EnvironmentId | null) {
-  return skillsFetch<{ readonly removed: boolean }>(
+  return personalFetch<{ readonly removed: boolean }>(
     `/api/skills/sources/${encodeURIComponent(sourceId)}/delete`,
     { method: "POST", body: {}, environmentId },
   );
 }
 
 export function syncSkillSources(sourceId?: string, environmentId?: EnvironmentId | null) {
-  return skillsFetch<{ readonly deltas: ReadonlyArray<SourceSyncDelta> }>("/api/skills/sync", {
+  return personalFetch<{ readonly deltas: ReadonlyArray<SourceSyncDelta> }>("/api/skills/sync", {
     method: "POST",
     body: sourceId ? { sourceId } : {},
     environmentId,
@@ -189,7 +188,7 @@ export function pinSkillSource(
   sha?: string,
   environmentId?: EnvironmentId | null,
 ) {
-  return skillsFetch<{
+  return personalFetch<{
     readonly sourceId: string;
     readonly sha: string;
     readonly pinnedAt: string;
@@ -201,19 +200,22 @@ export function pinSkillSource(
 }
 
 export function fetchCuratedGitStatus(environmentId?: EnvironmentId | null, signal?: AbortSignal) {
-  return skillsFetch<CuratedGitStatus>("/api/skills/git/status", { environmentId, signal });
+  return personalFetch<CuratedGitStatus>("/api/skills/git/status", { environmentId, signal });
 }
 
 export function commitCuratedDiff(message: string, environmentId?: EnvironmentId | null) {
-  return skillsFetch<{ readonly sha: string; readonly summary: string }>("/api/skills/git/commit", {
-    method: "POST",
-    body: { message },
-    environmentId,
-  });
+  return personalFetch<{ readonly sha: string; readonly summary: string }>(
+    "/api/skills/git/commit",
+    {
+      method: "POST",
+      body: { message },
+      environmentId,
+    },
+  );
 }
 
 export function revertCuratedDiff(environmentId?: EnvironmentId | null) {
-  return skillsFetch<{ readonly reverted: boolean }>("/api/skills/git/revert", {
+  return personalFetch<{ readonly reverted: boolean }>("/api/skills/git/revert", {
     method: "POST",
     body: {},
     environmentId,
@@ -221,7 +223,10 @@ export function revertCuratedDiff(environmentId?: EnvironmentId | null) {
 }
 
 export function fetchMaintainerConfig(environmentId?: EnvironmentId | null, signal?: AbortSignal) {
-  return skillsFetch<MaintainerConfig>("/api/skills/maintainer/config", { environmentId, signal });
+  return personalFetch<MaintainerConfig>("/api/skills/maintainer/config", {
+    environmentId,
+    signal,
+  });
 }
 
 export function runSkillMaintainer(
@@ -232,44 +237,11 @@ export function runSkillMaintainer(
   },
   environmentId?: EnvironmentId | null,
 ) {
-  return skillsFetch<MaintainerRunResult>("/api/skills/maintainer/run", {
+  return personalFetch<MaintainerRunResult>("/api/skills/maintainer/run", {
     method: "POST",
     body: payload,
     environmentId,
   });
-}
-
-export function fetchSkillProfiles(environmentId?: EnvironmentId | null, signal?: AbortSignal) {
-  return skillsFetch<{ readonly profiles: ReadonlyArray<AgentProfile> }>("/api/skills/profiles", {
-    environmentId,
-    signal,
-  });
-}
-
-export function saveSkillProfile(
-  payload: {
-    readonly id?: string;
-    readonly name: string;
-    readonly description?: string;
-    readonly defaultCli?: PersonalMaintainerCli | null;
-    readonly defaultModel?: string | null;
-    readonly skillSets: ReadonlyArray<string>;
-    readonly roleInstructions?: string;
-  },
-  environmentId?: EnvironmentId | null,
-) {
-  return skillsFetch<{ readonly profile: AgentProfile }>("/api/skills/profiles", {
-    method: "POST",
-    body: payload,
-    environmentId,
-  });
-}
-
-export function deleteSkillProfile(profileId: string, environmentId?: EnvironmentId | null) {
-  return skillsFetch<{ readonly removed: boolean }>(
-    `/api/skills/profiles/${encodeURIComponent(profileId)}/delete`,
-    { method: "POST", body: {}, environmentId },
-  );
 }
 
 export function fetchThreadSkills(
@@ -277,21 +249,25 @@ export function fetchThreadSkills(
   environmentId?: EnvironmentId | null,
   signal?: AbortSignal,
 ) {
-  return skillsFetch<ThreadSkillsResponse>(`/api/skills/threads/${encodeURIComponent(threadId)}`, {
-    environmentId,
-    signal,
-  });
+  return personalFetch<ThreadSkillsResponse>(
+    `/api/skills/threads/${encodeURIComponent(threadId)}`,
+    {
+      environmentId,
+      signal,
+    },
+  );
 }
 
 export function updateThreadSkillsSelection(
   threadId: string,
   payload: {
-    readonly profileId: string | null;
+    readonly agentId: string | null;
     readonly skillSets: ReadonlyArray<string>;
+    readonly skillSetsCustomized: boolean;
   },
   environmentId?: EnvironmentId | null,
 ) {
-  return skillsFetch<{ readonly selection: ThreadSkillSelection }>(
+  return personalFetch<{ readonly selection: ThreadSkillSelection }>(
     `/api/skills/threads/${encodeURIComponent(threadId)}/selection`,
     {
       method: "POST",

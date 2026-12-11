@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 
 const UNIFY_HOME_DIR_NAME = ".unify";
 const DEFAULT_SKILLS_SUBDIR = "skills";
+const DEFAULT_AGENTS_SUBDIR = "agents";
 export const SOURCES_FILENAME = "sources.json";
 export const SYNC_LOCK_FILENAME = ".sync-lock.json";
 const RAW_DIR_NAME = "raw";
@@ -59,8 +60,12 @@ export function resolveGlobalAgentsMdPath(): string {
   return NodePath.join(resolveUnifyHomeDir(), "AGENTS.md");
 }
 
-export async function resolveSkillsDir(): Promise<string> {
-  const fromEnv = globalThis.process?.env?.UNIFY_SKILLS_DIR?.trim();
+async function resolveUnifyConfiguredDir(
+  envVarName: "UNIFY_SKILLS_DIR" | "UNIFY_AGENTS_DIR",
+  configKey: "skillsDir" | "agentsDir",
+  defaultSubdir: string,
+): Promise<string> {
+  const fromEnv = globalThis.process?.env?.[envVarName]?.trim();
   if (fromEnv) {
     return NodePath.resolve(expandTilde(fromEnv));
   }
@@ -69,20 +74,25 @@ export async function resolveSkillsDir(): Promise<string> {
   try {
     const raw = await NodeFSP.readFile(configPath, "utf8");
     const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "skillsDir" in parsed &&
-      typeof parsed.skillsDir === "string" &&
-      parsed.skillsDir.trim().length > 0
-    ) {
-      return NodePath.resolve(expandTilde(parsed.skillsDir.trim()));
+    if (isRecord(parsed)) {
+      const configured = parsed[configKey];
+      if (typeof configured === "string" && configured.trim().length > 0) {
+        return NodePath.resolve(expandTilde(configured.trim()));
+      }
     }
   } catch {
-    // Missing or unreadable ~/.unify/config.json falls back to the default library directory.
+    // Missing or unreadable ~/.unify/config.json falls back to the default directory.
   }
 
-  return NodePath.join(resolveUnifyHomeDir(), DEFAULT_SKILLS_SUBDIR);
+  return NodePath.join(resolveUnifyHomeDir(), defaultSubdir);
+}
+
+export function resolveSkillsDir(): Promise<string> {
+  return resolveUnifyConfiguredDir("UNIFY_SKILLS_DIR", "skillsDir", DEFAULT_SKILLS_SUBDIR);
+}
+
+export function resolveAgentsDir(): Promise<string> {
+  return resolveUnifyConfiguredDir("UNIFY_AGENTS_DIR", "agentsDir", DEFAULT_AGENTS_SUBDIR);
 }
 
 export function skillsSourcesPath(skillsDir: string): string {

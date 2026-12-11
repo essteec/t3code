@@ -1,86 +1,17 @@
 /* oxlint-disable t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs */
-import type { EnvironmentId } from "@t3tools/contracts";
-import { BookOpenIcon, FileTextIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { BookOpenIcon, FileTextIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
-import { Input } from "../../components/ui/input";
-import { Textarea } from "../../components/ui/textarea";
-import { deleteSkillProfile, saveSkillProfile } from "./api";
-import type { AgentProfile, SkillSetEntry } from "./types";
+import type { SkillSetEntry } from "./types";
 
 interface SkillSetsPanelProps {
-  readonly environmentId: EnvironmentId | null;
   readonly skillSets: ReadonlyArray<SkillSetEntry>;
-  readonly profiles: ReadonlyArray<AgentProfile>;
-  readonly onRefresh: () => Promise<void>;
-  readonly onError: (message: string) => void;
 }
 
-export function SkillSetsPanel({
-  environmentId,
-  skillSets,
-  profiles,
-  onRefresh,
-  onError,
-}: SkillSetsPanelProps) {
+export function SkillSetsPanel({ skillSets }: SkillSetsPanelProps) {
   const [expandedSetName, setExpandedSetName] = useState<string | null>(null);
-  const [profileName, setProfileName] = useState("");
-  const [profileDescription, setProfileDescription] = useState("");
-  const [profileSets, setProfileSets] = useState<ReadonlyArray<string>>([]);
-  const [profileRoleInstructions, setProfileRoleInstructions] = useState("");
-  const [savingProfile, setSavingProfile] = useState(false);
-  const [deletingProfileIds, setDeletingProfileIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-
-  const toggleProfileSet = (setName: string) => {
-    setProfileSets((current) =>
-      current.includes(setName)
-        ? current.filter((item) => item !== setName)
-        : [...current, setName],
-    );
-  };
-
-  const handleSaveProfile = async () => {
-    if (!profileName.trim()) return;
-    setSavingProfile(true);
-    try {
-      await saveSkillProfile(
-        {
-          name: profileName.trim(),
-          description: profileDescription.trim(),
-          skillSets: profileSets,
-          roleInstructions: profileRoleInstructions.trim(),
-        },
-        environmentId,
-      );
-      setProfileName("");
-      setProfileDescription("");
-      setProfileSets([]);
-      setProfileRoleInstructions("");
-      await onRefresh();
-    } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
-    }
-    setSavingProfile(false);
-  };
-
-  const handleDeleteProfile = async (profileId: string) => {
-    setDeletingProfileIds((current) => new Set([...current, profileId]));
-    try {
-      await deleteSkillProfile(profileId, environmentId);
-      await onRefresh();
-    } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
-    }
-    setDeletingProfileIds((current) => {
-      const next = new Set(current);
-      next.delete(profileId);
-      return next;
-    });
-  };
 
   return (
     <div className="flex flex-col gap-5">
@@ -189,105 +120,6 @@ export function SkillSetsPanel({
             })}
           </div>
         )}
-      </section>
-
-      <section className="rounded-lg border bg-card p-4">
-        <h2 className="text-sm font-semibold">Agent Profiles (Skill Set Presets)</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          Define reusable presets pairing default Skill Sets with Layer 4 role instructions.
-        </p>
-
-        <div className="mt-3 flex flex-col gap-2">
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <Input
-              placeholder="Profile name (e.g. Strict Reviewer)"
-              value={profileName}
-              onChange={(event) => setProfileName(event.target.value)}
-            />
-            <Input
-              placeholder="Short description (optional)"
-              value={profileDescription}
-              onChange={(event) => setProfileDescription(event.target.value)}
-            />
-          </div>
-
-          {skillSets.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-muted-foreground">Attach sets:</span>
-              {skillSets.map((set) => {
-                const selected = profileSets.includes(set.name);
-                return (
-                  <Button
-                    key={set.name}
-                    size="sm"
-                    variant={selected ? "default" : "outline"}
-                    onClick={() => toggleProfileSet(set.name)}
-                  >
-                    {set.name}
-                  </Button>
-                );
-              })}
-            </div>
-          ) : null}
-
-          <Textarea
-            placeholder="Role instructions (Layer 4, optional markdown injected after Skill Set rules.md)"
-            value={profileRoleInstructions}
-            onChange={(event) => setProfileRoleInstructions(event.target.value)}
-          />
-
-          <div>
-            <Button
-              size="sm"
-              disabled={savingProfile || !profileName.trim()}
-              onClick={() => {
-                void handleSaveProfile();
-              }}
-            >
-              <PlusIcon className="size-3.5" />
-              {savingProfile ? "Saving..." : "Save Profile"}
-            </Button>
-          </div>
-        </div>
-
-        {profiles.length > 0 ? (
-          <div className="mt-4 flex flex-col gap-2 border-t pt-3">
-            {profiles.map((profile) => {
-              const isDeleting = deletingProfileIds.has(profile.id);
-              return (
-                <div
-                  key={profile.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium">{profile.name}</span>
-                      {profile.skillSets.map((setName) => (
-                        <Badge key={setName} variant="secondary" size="sm">
-                          {setName}
-                        </Badge>
-                      ))}
-                    </div>
-                    {profile.description ? (
-                      <p className="text-xs text-muted-foreground">{profile.description}</p>
-                    ) : null}
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={isDeleting}
-                    aria-label={`Delete profile ${profile.name}`}
-                    onClick={() => {
-                      void handleDeleteProfile(profile.id);
-                    }}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
       </section>
     </div>
   );

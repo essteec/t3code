@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import { saveAgent } from "../agents/store.ts";
 import { assertValidSourceUrl, sanitizeSlug } from "./config.ts";
 import {
   commitCuratedChanges,
@@ -32,7 +33,7 @@ import {
   prepareThreadPersonalOverlay,
   validateAndResolveSkillSets,
 } from "./overlay.ts";
-import { listEffectiveOverlaySnapshots, setThreadSelection, upsertProfile } from "./stateStore.ts";
+import { listEffectiveOverlaySnapshots, setThreadSelection } from "./stateStore.ts";
 
 const tempDirs: Array<string> = [];
 
@@ -283,6 +284,7 @@ describe("personal curated skills engine", () => {
 
   it("composes 4-layer instructions, stages vendor-neutral overlays, defers snapshots, and cleans up", async () => {
     const skillsDir = await makeTempDir("t3-skills-ovl-lib-");
+    const agentsDir = await makeTempDir("t3-skills-ovl-agents-");
     const stateDir = await makeTempDir("t3-skills-ovl-state-");
     const workspaceRoot = await makeTempDir("t3-skills-workspace-");
     const worktreeDir = await makeTempDir("t3-skills-worktree-");
@@ -301,20 +303,22 @@ describe("personal curated skills engine", () => {
     );
     await NodeFSP.writeFile(NodePath.join(setDir, "rules.md"), "SKILLSET_RULE_3", "utf8");
 
-    const profile = await upsertProfile(stateDir, {
+    const agent = await saveAgent(agentsDir, {
       name: "Reviewer",
       skillSets: ["review"],
-      roleInstructions: "PROFILE_RULE_4",
+      roleInstructions: "AGENT_RULE_4",
     });
     await setThreadSelection(stateDir, {
       threadId: "thread-1",
-      profileId: profile.id,
-      skillSets: [],
+      agentId: agent.id,
+      skillSets: ["review"],
+      skillSetsCustomized: true,
     });
 
     const staged = await prepareThreadPersonalOverlay({
       stateDir,
       skillsDir,
+      agentsDir,
       globalAgentsMdPath: globalAgentsPath,
       threadId: "thread-1",
       providerSessionId: "sess-1",
@@ -329,7 +333,7 @@ describe("personal curated skills engine", () => {
     const idx1 = overlay.renderedInstructions.indexOf("GLOBAL_RULE_1");
     const idx2 = overlay.renderedInstructions.indexOf("WORKSPACE_RULE_2");
     const idx3 = overlay.renderedInstructions.indexOf("SKILLSET_RULE_3");
-    const idx4 = overlay.renderedInstructions.indexOf("PROFILE_RULE_4");
+    const idx4 = overlay.renderedInstructions.indexOf("AGENT_RULE_4");
     expect(idx1).toBeGreaterThanOrEqual(0);
     expect(idx2).toBeGreaterThan(idx1);
     expect(idx3).toBeGreaterThan(idx2);
@@ -355,12 +359,15 @@ describe("personal curated skills engine", () => {
     const snapshots = await listEffectiveOverlaySnapshots(stateDir, "thread-1");
     expect(snapshots.length).toBe(1);
     expect(snapshots[0]?.overlayId).toBe(snapshot.overlayId);
+    expect(snapshots[0]?.agentId).toBe(agent.id);
+    expect(snapshots[0]?.agentName).toBe("Reviewer");
     expect(snapshots[0]?.instructionLayers.map((l) => l.layer)).toEqual([
       "global",
       "workspace",
       "skill-set",
-      "profile",
+      "agent",
     ]);
+    expect(snapshots[0]?.instructionLayers[3]?.sourcePath).toBe(agent.filePath);
 
     const tempDirPath = overlay.tempDir;
     await cleanup();
