@@ -4,6 +4,8 @@ This repository is an **unofficial personal fork** (`essteec/t3code`, branded **
 
 Whenever a rule in upstream [AGENTS.md](AGENTS.md) or `docs/internals/*` conflicts with the personal-fork constraints below, **this file takes precedence** for code under `apps/server/src/personal/`, `apps/web/src/personal/`, and personal integration seams.
 
+> **Local Session Context:** If `.scratch/CONTEXT.md` exists in the local workspace (gitignored), read it too for active personal feature goals, settled design decisions, and workflow context before planning or reviewing changes.
+
 ## 1. Rebase Hygiene & Minimal Upstream Diff (Top Priority)
 
 - Isolate 95%+ of personal feature code inside dedicated directories:
