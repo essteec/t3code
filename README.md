@@ -70,7 +70,7 @@ curl -fsSL https://vite.plus | bash   # installs vp (pinned Node + pnpm)
 
 git clone https://github.com/essteec/t3code.git && cd t3code
 git checkout master && vp i
-vp run dist:desktop:linux             # outputs release/*.AppImage
+T3CODE_LINUX_GLIBC_CEILING=2.99 vp run dist:desktop:linux   # outputs release/*.AppImage
 ```
 
 - **Full installation guide:** See **[docs/personal/install.md](./docs/personal/install.md)** for replacing an existing T3 Code AUR install safely, setting up the `.desktop` launcher, running headless server+web mode, **using the official T3 Code mobile app vs. building a standalone ST Code Android APK locally**, and configuring `~/.unify/`.
