@@ -107,6 +107,10 @@ import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { vcsEnvironment } from "../../state/vcs";
 import { mobilePreferencesAtom } from "../../state/preferences";
+import {
+  clearPersonalDraftSelection,
+  flushPersonalDraftSelection,
+} from "../../personal/draftSelectionStore";
 
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 
@@ -759,6 +763,23 @@ export function NewTaskDraftScreen(props: {
     }
     // Persist locally before clearing or leaving the draft; server setup runs on the thread.
     flow.setSubmitting(true);
+    try {
+      if (draftKey)
+        await flushPersonalDraftSelection(
+          draftKey,
+          String(message.environmentId),
+          String(message.threadId),
+          { clearAfterFlush: false },
+        );
+    } catch (error) {
+      flow.setSubmitting(false);
+      Dialog.alert(
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs
+        "Could not save Agent & Skills",
+        error instanceof Error ? error.message : String(error),
+      );
+      return null;
+    }
     const queued = await settlePromise(() => enqueueThreadOutboxMessage(message));
     flow.setSubmitting(false);
     if (AsyncResult.isFailure(queued)) {
@@ -790,6 +811,7 @@ export function NewTaskDraftScreen(props: {
     void flushComposerDrafts().catch((error) => {
       console.warn("[composer-drafts] failed to persist a sent draft", error);
     });
+    clearPersonalDraftSelection(draftKey);
     scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
     return message.messageId;
   }
@@ -1147,7 +1169,12 @@ export function NewTaskDraftScreen(props: {
       <ThreadScreenBinding
         environmentId={selectedProject.environmentId}
         header={
-          <DraftThreadHeader thread={thread} project={selectedProject} cwd={flow.workspaceCwd} />
+          <DraftThreadHeader
+            thread={thread}
+            project={selectedProject}
+            cwd={flow.workspaceCwd}
+            draftKey={flow.draftKey}
+          />
         }
         draftMode={{
           content: heroViewport,

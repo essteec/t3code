@@ -72,6 +72,8 @@ import { GitOverviewSheet } from "./features/threads/git/GitOverviewSheet";
 import { ThreadPullRequestsSheet } from "./features/threads/ThreadPullRequestsSheet";
 import { ThreadGroupEditSheet } from "./features/threads/ThreadGroupEditSheet";
 import { ThreadAgentsSheet } from "./features/threads/ThreadAgentsSheet";
+import { ThreadPersonalAgentsSheet } from "./personal/ThreadPersonalAgentsSheet";
+import { PersonalAgentsSkillsScreen } from "./personal/PersonalAgentsSkillsScreen";
 import { LinkedThreadSheet } from "./features/threads/LinkedThreadSheet";
 import { ThreadGuestShareSheet } from "./features/threads/ThreadGuestShareSheet";
 import { ThreadWorkspaceSheet } from "./features/threads/ThreadWorkspaceSheet";
@@ -218,6 +220,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsProviderModels: msg("Models"),
   SettingsProviderSessions: msg("Native sessions"),
   SettingsProvider: msg({ context: "settings page of one coding agent provider" })`Provider`,
+  SettingsPersonalAgentsSkills: "Agents & Skills",
   SettingsEnvironmentMaintenance: msg("Maintenance"),
   SettingsNotifications: msg("Notifications"),
   SettingsThreads: msg("Threads"),
@@ -376,6 +379,11 @@ const SETTINGS_SCREENS = {
   }),
   SettingsProviderModels: createNativeStackScreen({
     screen: SettingsProviderModelsRouteScreen,
+    options: settingsPage(),
+  }),
+  SettingsPersonalAgentsSkills: createNativeStackScreen({
+    screen: PersonalAgentsSkillsScreen,
+    linking: "settings/agents-skills",
     options: settingsPage(),
   }),
   SettingsEnvironmentMaintenance: createNativeStackScreen({
@@ -918,6 +926,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadAgents: createNativeStackScreen({
       screen: ThreadAgentsSheet,
       options: sheetRoute({ detent: 0.5, androidMaxDetent: 0.9 }),
+    }),
+    ThreadPersonalAgents: createNativeStackScreen({
+      screen: ThreadPersonalAgentsSheet,
+      options: sheetRoute({ detent: 0.75, android: "card" }),
     }),
     LinkedThread: createNativeStackScreen({
       screen: LinkedThreadSheet,
