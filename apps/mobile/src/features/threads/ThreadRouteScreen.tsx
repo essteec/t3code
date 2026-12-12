@@ -1638,6 +1638,7 @@ function ThreadRouteContent(
               originLabel={headerOriginLabel}
               gitControls={threadGitControlProps}
               activityMenu={activityMenu}
+              personalThreadId={String(selectedThread.id)}
               hasThreadCwd={selectedThreadCwd !== null}
               cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
               inspectorMode={inspectorMode}

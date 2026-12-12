@@ -39,6 +39,7 @@ import {
   useThreadGitMenuDefinition,
   type ThreadGitControlsProps,
 } from "./ThreadGitControls";
+import { StackActions, useNavigation } from "@react-navigation/native";
 
 export function ThreadHeader(props: {
   readonly thread?: EnvironmentThreadShell;
@@ -53,10 +54,13 @@ export function ThreadHeader(props: {
   readonly cwd: string | null;
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
+  readonly personalThreadId?: string;
+  readonly personalDraftKey?: string;
 }) {
   const gt = useGT();
   const m = useMessages();
   const goBack = useWorkspaceBackNavigation();
+  const navigation = useNavigation();
   const { toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
@@ -127,6 +131,23 @@ export function ThreadHeader(props: {
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = [];
+  if (props.personalThreadId || props.personalDraftKey) {
+    actions.push({
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs
+      accessibilityLabel: "Agent & Skills",
+      icon: "brain",
+      separateBackground: false,
+      onPress: () =>
+        navigation.dispatch(
+          StackActions.push("ThreadPersonalAgents", {
+            environmentId: String(environmentId),
+            ...(props.personalThreadId
+              ? { threadId: props.personalThreadId }
+              : { draftKey: props.personalDraftKey }),
+          }),
+        ),
+    });
+  }
   if (props.hasThreadCwd) {
     actions.push({
       accessibilityLabel: filesVisible ? gt`Close files` : gt`Open files`,
