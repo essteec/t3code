@@ -36,36 +36,19 @@ export interface SavePersonalAgentInput {
   readonly model?: string | null;
   readonly roleInstructions?: string;
 }
-export type PersonalMaintainerCli = "claude-code" | "codex" | "opencode" | "agy" | "pi";
 export interface SkillSource {
   readonly id: string;
   readonly name: string;
   readonly url: string;
-  readonly ref: string | null;
+  readonly category: string | null;
+  readonly relativePath: string;
   readonly watchedPaths: ReadonlyArray<string>;
-}
-export interface WatchedFileDelta {
-  readonly status: string;
-  readonly path: string;
-}
-export interface SourceSyncDelta {
-  readonly sourceId: string;
-  readonly mirrorDir: string;
-  readonly headSha: string | null;
-  readonly pinnedSha: string | null;
-  readonly hasChanges: boolean;
-  readonly changedFiles: ReadonlyArray<WatchedFileDelta>;
-  readonly diff: string;
-  readonly syncedAt: string | null;
-  readonly error: string | null;
 }
 export interface SourceWithStatus {
   readonly source: SkillSource;
-  readonly pinnedSha: string | null;
-  readonly pinnedAt: string | null;
+  readonly reviewedSha: string | null;
   readonly mirrorExists: boolean;
   readonly headSha: string | null;
-  readonly delta: SourceSyncDelta | null;
 }
 export interface SkillEntry {
   readonly name: string;
@@ -87,10 +70,16 @@ export interface ValidationIssue {
   readonly message: string;
 }
 export interface LibrarySnapshot {
+  readonly unifyDir: string;
   readonly skillsDir: string;
   readonly sources: ReadonlyArray<SourceWithStatus>;
+  readonly categories: ReadonlyArray<string>;
   readonly skillSets: ReadonlyArray<SkillSetEntry>;
   readonly issues: ReadonlyArray<ValidationIssue>;
+}
+export interface GlobalPromptSnapshot {
+  readonly filePath: string;
+  readonly content: string;
 }
 export interface ThreadSkillSelection {
   readonly threadId: string;
@@ -100,7 +89,7 @@ export interface ThreadSkillSelection {
   readonly updatedAt: string;
 }
 export interface InstructionLayerRecord {
-  readonly layer: "global" | "workspace" | "skill-set" | "agent";
+  readonly layer: "global" | "workspace" | "skill-set" | "agent" | "maintainer";
   readonly label: string;
   readonly sourcePath: string | null;
   readonly length: number;
@@ -129,30 +118,4 @@ export interface ThreadSkillsResponse {
   readonly threadId: string;
   readonly selection: ThreadSkillSelection;
   readonly overlays: ReadonlyArray<EffectiveOverlaySnapshot>;
-}
-export interface CuratedGitStatus {
-  readonly branch: string;
-  readonly dirty: boolean;
-  readonly files: ReadonlyArray<{ readonly status: string; readonly path: string }>;
-  readonly diff: string;
-}
-export interface MaintainerCliDescriptor {
-  readonly id: PersonalMaintainerCli;
-  readonly label: string;
-  readonly sandboxed: boolean;
-  readonly defaultModelHint: string;
-}
-export interface MaintainerConfig {
-  readonly skillsDir: string;
-  readonly locked: boolean;
-  readonly instructions: string;
-  readonly clis: ReadonlyArray<MaintainerCliDescriptor>;
-}
-export interface MaintainerRunResult {
-  readonly cli: PersonalMaintainerCli;
-  readonly model: string | null;
-  readonly exitCode: number;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly durationMs: number;
 }
