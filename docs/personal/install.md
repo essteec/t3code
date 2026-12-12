@@ -140,12 +140,12 @@ node apps/server/dist/bin.mjs
 **Yes.** ST Code intentionally avoids modifying `packages/contracts` and the WebSocket wire protocol, so the official **T3 Code** app from Google Play / App Store connects directly to your ST Code server (over LAN, Tailscale, or T3 Connect):
 
 - **What works in the official app:** viewing/creating threads, chatting, approving tool calls, inspecting diffs, terminals, and running turns on threads that already have a Personal Agent or Skill Sets attached (the ST Code server still builds and injects the ephemeral overlay automatically).
-- **What is NOT in the mobile app (official OR self-built yet):** the personal **Agents & Skills** management UI (`/skills` and the thread-header `Agent & Skills` picker) currently lives only in `apps/web` (web + desktop), not in `apps/mobile`.
+- **What is ONLY in the self-built ST Code APK:** the native **Agents & Skills** management UI (**Settings → Agents → Agents & Skills** for Personal Agents, curated Skill Sets, Sources sync/pin, and locked Skill Maintainer) and the thread-header **Agent & Skills** sheet (pick Agents and override Skill Sets on new drafts & existing threads, plus inspect **Effective Overlays**).
 
 **Practical recommendation:**
 
-- **Lowest maintenance:** Keep using the official T3 Code mobile app for on-the-go chat, and open your ST Code server URL in your phone's browser (over Tailscale / LAN, or install as a home-screen web shortcut) whenever you need the full **Agents & Skills** UI on mobile.
-- **Want ST Code branding & side-by-side install on Android?** Build your own standalone APK below. It uses the independent package ID `dev.essteec.stcode`, so it installs cleanly alongside the official T3 Code app.
+- **Full native ST Code experience on Android (recommended):** Build the standalone ST Code APK below. It includes the complete native **Agents & Skills** UI, ST Code branding, and the independent package ID `dev.essteec.stcode` (so it installs cleanly alongside the official T3 Code app).
+- **Zero-build fallback:** Keep using the official T3 Code mobile app for basic chat, and open your ST Code server URL in your phone's browser (over Tailscale / LAN) whenever you need the **Agents & Skills** UI.
 
 ---
 
@@ -226,7 +226,7 @@ Or transfer `app-release.apk` to your phone and install it manually (enable "Ins
 
 ## 5. Personal Skills & Agents Storage (`~/.unify/`)
 
-No manual setup is needed—ST Code starts with an empty library (zero built-in agents or skills) and creates files on demand when you save from the **Agents & Skills** (`/skills`) page:
+No manual setup is needed—ST Code starts with an empty library (zero built-in agents or skills) and creates files on demand when you save from **Agents & Skills** (`/skills` on web/desktop, or **Settings → Agents → Agents & Skills** on ST Code Mobile):
 
 - **Curated Skills library:** `~/.unify/skills/` (git-backed; `raw/` mirrors, `collections/<set-name>/`, `sources.json`, `.sync-lock.json`)
 - **Personal Agents:** `~/.unify/agents/<id>.md` (plain Markdown + YAML frontmatter)
