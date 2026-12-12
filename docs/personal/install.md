@@ -54,8 +54,10 @@ Building a local unsigned Linux AppImage bundles Electron, the ST Code server, t
 ### Build the AppImage
 
 ```bash
-vp run dist:desktop:linux
+T3CODE_LINUX_GLIBC_CEILING=2.99 vp run dist:desktop:linux
 ```
+
+`T3CODE_LINUX_GLIBC_CEILING=2.99` relaxes upstream's Ubuntu 24.04 (`glibc 2.39`) CI check because Arch Linux compiles `node-pty` against its newer system `glibc` (e.g. `2.42+`).
 
 The built AppImage is written to `release/` (e.g. `release/ST-Code-*.AppImage`).
 
@@ -92,7 +94,7 @@ cat > ~/.local/share/applications/st-code.desktop <<EOF
 [Desktop Entry]
 Name=ST Code
 Comment=Personal coding-agent control plane
-Exec=$HOME/.local/bin/st-code %U
+Exec=st-code %U
 Icon=st-code
 Terminal=false
 Type=Application
@@ -111,7 +113,7 @@ If AppImage FUSE mounting fails on your system, change `Exec=` to `$HOME/.local/
 cd /path/to/t3code
 git pull --rebase
 vp i
-vp run dist:desktop:linux
+T3CODE_LINUX_GLIBC_CEILING=2.99 vp run dist:desktop:linux
 cp release/*.AppImage ~/.local/opt/st-code/ST-Code.AppImage
 chmod +x ~/.local/opt/st-code/ST-Code.AppImage
 ```
