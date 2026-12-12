@@ -1,39 +1,36 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- tests exercise real git/fs fixture directories */
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { saveAgent } from "../agents/store.ts";
-import { assertValidSourceUrl, sanitizeSlug } from "./config.ts";
 import {
-  commitCuratedChanges,
-  computeWatchedPathDiff,
-  ensureSkillsGitRepo,
-  getCuratedGitStatus,
-  resolveSourceMirrorDir,
-  revertCuratedChanges,
-  runGit,
-} from "./git.ts";
+  assertValidSourceUrl,
+  normalizeAndValidateCategory,
+  parseSourceUrlMetadata,
+  sanitizeSlug,
+} from "./config.ts";
+import { ensureSkillsGitRepo, resolveSourceMirrorDir, runGit } from "./git.ts";
 import {
+  addSource,
   discoverSkillSets,
   loadLibrarySnapshot,
-  pinSourceById,
-  syncSourceById,
-  upsertSource,
+  parseLockfilePayload,
+  removeSource,
 } from "./library.ts";
-import {
-  LOCKED_MAINTAINER_INSTRUCTIONS,
-  MAINTAINER_CLI_DESCRIPTORS,
-  buildMaintainerLaunchSpec,
-} from "./maintainer.ts";
 import {
   PersonalSkillValidationError,
   prepareThreadPersonalOverlay,
   validateAndResolveSkillSets,
 } from "./overlay.ts";
 import { listEffectiveOverlaySnapshots, setThreadSelection } from "./stateStore.ts";
+import { ensureUnifyWorkspace, readGlobalPrompt, writeGlobalPrompt } from "./workspace.ts";
+
+const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
 
 const tempDirs: Array<string> = [];
 
@@ -52,8 +49,10 @@ afterEach(async () => {
   }
 });
 
-async function createUpstreamFixtureRepo(): Promise<string> {
-  const repoDir = await makeTempDir("t3-skills-upstream-");
+async function createUpstreamFixtureRepo(repoName = "fixture-repo"): Promise<string> {
+  const parentDir = await makeTempDir("t3-skills-upstream-");
+  const repoDir = NodePath.join(parentDir, repoName);
+  await NodeFSP.mkdir(repoDir, { recursive: true });
   await runGit(repoDir, ["init"]);
   await runGit(repoDir, ["config", "user.name", "Fixture"]);
   await runGit(repoDir, ["config", "user.email", "fixture@local"]);
@@ -70,106 +69,112 @@ async function createUpstreamFixtureRepo(): Promise<string> {
 }
 
 describe("personal curated skills engine", () => {
-  it("syncs deterministically with watched-path filtering, isolated mirrors, and lockfile pinning", async () => {
-    const upstreamRepo = await createUpstreamFixtureRepo();
-    const skillsDir = await makeTempDir("t3-skills-lib-");
+  it("clones sources into filesystem categories, auto-pins initial HEAD, reconciles disk moves, and deletes cleanly", async () => {
+    const repoRoot = await createUpstreamFixtureRepo("alpha-skills");
+    const repoCat = await createUpstreamFixtureRepo("playwright-cli");
+    const unifyDir = await makeTempDir("t3-unify-home-");
+    const skillsDir = NodePath.join(unifyDir, "skills");
 
-    const srcA = await upsertSource(skillsDir, {
-      id: "fixture-a",
-      name: "Fixture A",
-      url: upstreamRepo,
-      watchedPaths: ["skills/"],
+    const addedRoot = await addSource(skillsDir, {
+      url: repoRoot,
+      category: null,
+      allowLocalPaths: true,
     });
-    const srcB = await upsertSource(skillsDir, {
-      id: "fixture-b",
-      name: "Fixture B",
-      url: upstreamRepo,
-      watchedPaths: ["README.md"],
+    expect(addedRoot.source.id).toBe("alpha-skills");
+    expect(addedRoot.source.category).toBeNull();
+    expect(addedRoot.source.relativePath).toBe("alpha-skills");
+    expect(addedRoot.headSha).toMatch(/^[0-9a-f]{40}$/);
+
+    const addedCat = await addSource(skillsDir, {
+      url: repoCat,
+      category: "Testing",
+      allowLocalPaths: true,
     });
-    expect(resolveSourceMirrorDir(skillsDir, srcA)).not.toBe(
-      resolveSourceMirrorDir(skillsDir, srcB),
+    expect(addedCat.source.id).toBe("playwright-cli");
+    expect(addedCat.source.category).toBe("testing");
+    expect(addedCat.source.relativePath).toBe("testing/playwright-cli");
+
+    expect(resolveSourceMirrorDir(skillsDir, addedCat.source)).toBe(
+      NodePath.join(skillsDir, "raw", "testing", "playwright-cli"),
     );
 
-    const firstSync = await syncSourceById(skillsDir, "fixture-a");
-    expect(firstSync.error).toBeNull();
-    expect(firstSync.headSha).toBeTruthy();
-    expect(firstSync.hasChanges).toBe(true);
-    expect(firstSync.changedFiles.map((f) => f.path)).toEqual(["skills/alpha/SKILL.md"]);
+    const snapshot = await loadLibrarySnapshot(skillsDir, unifyDir);
+    expect(snapshot.issues).toEqual([]);
+    expect(snapshot.categories).toEqual(["testing"]);
+    expect(snapshot.sources.map((s) => s.source.relativePath)).toEqual([
+      "alpha-skills",
+      "testing/playwright-cli",
+    ]);
+    // Initial HEAD is auto-pinned in .sync-lock.json.
+    expect(snapshot.sources[0]?.reviewedSha).toBe(addedRoot.headSha);
+    expect(snapshot.sources[1]?.reviewedSha).toBe(addedCat.headSha);
 
-    await pinSourceById(skillsDir, "fixture-a");
-    const afterPin = await syncSourceById(skillsDir, "fixture-a");
-    expect(afterPin.hasChanges).toBe(false);
-    expect(afterPin.changedFiles).toEqual([]);
+    // Moving a mirror directly on disk is reflected immediately as filesystem truth.
+    const movedDir = NodePath.join(skillsDir, "raw", "core", "alpha-skills");
+    await NodeFSP.mkdir(NodePath.dirname(movedDir), { recursive: true });
+    await NodeFSP.rename(NodePath.join(skillsDir, "raw", "alpha-skills"), movedDir);
 
-    await NodeFSP.writeFile(
-      NodePath.join(upstreamRepo, "README.md"),
-      "# Upstream README v2\n",
-      "utf8",
+    const afterMove = await loadLibrarySnapshot(skillsDir, unifyDir);
+    expect(afterMove.categories).toEqual(["core", "testing"]);
+    expect(afterMove.sources.find((s) => s.source.id === "alpha-skills")?.source.category).toBe(
+      "core",
     );
-    await runGit(upstreamRepo, ["add", "README.md"]);
-    await runGit(upstreamRepo, ["commit", "--no-verify", "-m", "docs: update readme"]);
 
-    const unwatchedSync = await syncSourceById(skillsDir, "fixture-a");
-    expect(unwatchedSync.hasChanges).toBe(false);
-    expect(unwatchedSync.changedFiles).toEqual([]);
+    // Deleting removes mirror, prunes empty category dir, and updates sources.json / .sync-lock.json.
+    expect(await removeSource(skillsDir, "playwright-cli")).toBe(true);
+    await expect(NodeFSP.access(NodePath.join(skillsDir, "raw", "testing"))).rejects.toThrow();
 
-    await NodeFSP.writeFile(
-      NodePath.join(upstreamRepo, "skills", "alpha", "SKILL.md"),
-      "---\ndescription: Alpha skill\n---\n\n# Alpha v2\n",
-      "utf8",
-    );
-    await runGit(upstreamRepo, ["add", "skills/alpha/SKILL.md"]);
-    await runGit(upstreamRepo, ["commit", "--no-verify", "-m", "feat: alpha v2"]);
-
-    const watchedSync = await syncSourceById(skillsDir, "fixture-a");
-    expect(watchedSync.hasChanges).toBe(true);
-    expect(watchedSync.changedFiles).toEqual([{ status: "M", path: "skills/alpha/SKILL.md" }]);
-    expect(watchedSync.diff).toContain("# Alpha v2");
-    expect(watchedSync.diff).not.toContain("Upstream README v2");
+    const afterRemove = await loadLibrarySnapshot(skillsDir, unifyDir);
+    expect(afterRemove.sources.map((s) => s.source.id)).toEqual(["alpha-skills"]);
   });
 
-  it("supports git diff preview, commit, and collections-only revert without wiping sources.json", async () => {
-    const skillsDir = await makeTempDir("t3-skills-git-");
-    // Read-only status on uninitialized dir must stay side-effect-free.
-    const emptyStatus = await getCuratedGitStatus(skillsDir);
-    expect(emptyStatus.dirty).toBe(false);
-    await expect(NodeFSP.access(NodePath.join(skillsDir, ".git"))).rejects.toThrow();
-
-    await ensureSkillsGitRepo(skillsDir);
-    const skillPath = NodePath.join(skillsDir, "collections", "core", "skills", "tdd", "SKILL.md");
-    await NodeFSP.mkdir(NodePath.dirname(skillPath), { recursive: true });
-    await NodeFSP.writeFile(skillPath, "# TDD Skill\n", "utf8");
-
-    const dirtyStatus = await getCuratedGitStatus(skillsDir);
-    expect(dirtyStatus.dirty).toBe(true);
-    expect(dirtyStatus.diff).toContain("# TDD Skill");
-
-    await commitCuratedChanges(skillsDir, "feat: add core/tdd");
-    const cleanStatus = await getCuratedGitStatus(skillsDir);
-    expect(cleanStatus.dirty).toBe(false);
-
-    // Add a new source (uncommitted in sources.json) + dirty edit in collections/
-    await upsertSource(skillsDir, {
-      id: "keep-me",
-      name: "Keep Me",
-      url: "https://github.com/example/skills.git",
-      watchedPaths: ["skills/"],
-      allowLocalPaths: false,
+  it("parses GitHub shorthand, HTTPS/SSH URLs, and unwraps legacy lockfiles without warnings", () => {
+    const fromHttps = parseSourceUrlMetadata("https://github.com/anthropics/skills");
+    expect(fromHttps).toEqual({
+      url: "https://github.com/anthropics/skills",
+      name: "anthropics/skills",
+      id: "anthropics-skills",
+      folderName: "anthropics-skills",
     });
-    await NodeFSP.writeFile(skillPath, "# Broken edit\n", "utf8");
 
-    await revertCuratedChanges(skillsDir);
-    const restored = await NodeFSP.readFile(skillPath, "utf8");
-    expect(restored).toBe("# TDD Skill\n");
+    const fromShorthand = parseSourceUrlMetadata("microsoft/playwright-cli");
+    expect(fromShorthand).toEqual({
+      url: "https://github.com/microsoft/playwright-cli",
+      name: "microsoft/playwright-cli",
+      id: "microsoft-playwright-cli",
+      folderName: "microsoft-playwright-cli",
+    });
 
-    const snapshot = await loadLibrarySnapshot(skillsDir);
-    expect(snapshot.sources.map((s) => s.source.id)).toEqual(["keep-me"]);
+    const legacyLock = parseLockfilePayload(
+      JSON.stringify({ version: 1, sources: {} }),
+      "/tmp/.sync-lock.json",
+    );
+    expect(legacyLock.issues).toEqual([]);
+    expect(legacyLock.lockfile).toEqual({});
+
+    const clonePyLock = parseLockfilePayload(
+      JSON.stringify({
+        "anthropics/skills": {
+          reviewed: "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+        },
+      }),
+      "/tmp/.sync-lock.json",
+    );
+    expect(clonePyLock.issues).toEqual([]);
+    expect(clonePyLock.lockfile["anthropics/skills"]?.reviewed).toBe(
+      "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+    );
   });
 
-  it("blocks git option injection, traversal slugs, and symlink escapes", async () => {
+  it("blocks git option injection, traversal categories/slugs, and symlink escapes", async () => {
     expect(sanitizeSlug("..")).toBe("");
     expect(sanitizeSlug(".")).toBe("");
     expect(sanitizeSlug("...hidden")).toBe("hidden");
+
+    expect(() => normalizeAndValidateCategory("../escape")).toThrow(/Invalid category/i);
+    expect(() => normalizeAndValidateCategory("a/b")).toThrow(/Invalid category/i);
+    expect(() => normalizeAndValidateCategory("--flag")).toThrow(/Invalid category/i);
+    expect(normalizeAndValidateCategory("  Testing  ")).toBe("testing");
 
     expect(() => assertValidSourceUrl("ext::sh -c id", { allowLocalPaths: true })).toThrow();
     expect(() => assertValidSourceUrl("--upload-pack=id", { allowLocalPaths: true })).toThrow();
@@ -179,25 +184,6 @@ describe("personal curated skills engine", () => {
     ).toBe("https://github.com/owner/repo.git");
 
     const skillsDir = await makeTempDir("t3-skills-sec-");
-    await expect(
-      upsertSource(skillsDir, {
-        name: "Bad Ref",
-        url: "https://github.com/owner/repo.git",
-        ref: "--upload-pack=sh -c id",
-        watchedPaths: ["skills/"],
-        allowLocalPaths: false,
-      }),
-    ).rejects.toThrow(/Invalid git ref/i);
-
-    await expect(
-      computeWatchedPathDiff({
-        mirrorDir: skillsDir,
-        pinnedSha: "--output=/tmp/pwned",
-        headSha: "0123456789abcdef0123456789abcdef01234567",
-        watchedPaths: ["skills/"],
-      }),
-    ).rejects.toThrow(/Invalid git pinnedSha/i);
-
     const outsideSecretDir = await makeTempDir("t3-skills-outside-");
     const secretFile = NodePath.join(outsideSecretDir, "secret.txt");
     await NodeFSP.writeFile(secretFile, "TOP_SECRET_CONTENT", "utf8");
@@ -206,9 +192,6 @@ describe("personal curated skills engine", () => {
     const setDir = NodePath.join(skillsDir, "collections", "escape-set");
     await NodeFSP.mkdir(setDir, { recursive: true });
     await NodeFSP.symlink(secretFile, NodePath.join(setDir, "rules.md"));
-
-    const status = await getCuratedGitStatus(skillsDir);
-    expect(status.diff).not.toContain("TOP_SECRET_CONTENT");
 
     const { issues } = await discoverSkillSets(skillsDir);
     expect(issues.some((issue) => issue.message.includes("outside skillsDir"))).toBe(true);
@@ -245,10 +228,8 @@ describe("personal curated skills engine", () => {
     expect(snapshot.issues.length).toBeGreaterThanOrEqual(2);
 
     await expect(
-      upsertSource(skillsDir, {
-        name: "Another",
+      addSource(skillsDir, {
         url: "https://github.com/owner/repo.git",
-        watchedPaths: ["skills/"],
         allowLocalPaths: false,
       }),
     ).rejects.toThrow(/validation errors/i);
@@ -282,18 +263,89 @@ describe("personal curated skills engine", () => {
     );
   });
 
-  it("composes 4-layer instructions, stages vendor-neutral overlays, defers snapshots, and cleans up", async () => {
-    const skillsDir = await makeTempDir("t3-skills-ovl-lib-");
-    const agentsDir = await makeTempDir("t3-skills-ovl-agents-");
+  it("scaffolds ~/.unify workspace and runs generated scripts/sources.py end-to-end", async () => {
+    const unifyDir = await makeTempDir("t3-unify-script-");
+    const skillsDir = NodePath.join(unifyDir, "skills");
+    const agentsDir = NodePath.join(unifyDir, "agents");
+    const upstreamRepo = await createUpstreamFixtureRepo("sample-skills");
+
+    const info = await ensureUnifyWorkspace({ unifyDir, skillsDir, agentsDir });
+    expect(info.projectTitle).toBe("unify");
+
+    const scriptPath = NodePath.join(unifyDir, "scripts", "sources.py");
+    const agentsMd = await NodeFSP.readFile(NodePath.join(unifyDir, "AGENTS.md"), "utf8");
+    expect(agentsMd).toContain("sources.py");
+    expect(agentsMd).toContain("skills/raw/");
+
+    const env = {
+      ...globalThis.process.env,
+      UNIFY_HOME: unifyDir,
+      UNIFY_SKILLS_DIR: skillsDir,
+      UNIFY_AGENTS_DIR: agentsDir,
+    };
+
+    await execFileAsync("python3", [scriptPath, "add", upstreamRepo, "--category", "qa"], {
+      cwd: unifyDir,
+      env,
+    });
+    expect(
+      await NodeFSP.stat(NodePath.join(skillsDir, "raw", "qa", "sample-skills", ".git")),
+    ).toBeTruthy();
+
+    await execFileAsync("python3", [scriptPath, "watch", "sample-skills", "skills"], {
+      cwd: unifyDir,
+      env,
+    });
+
+    await NodeFSP.writeFile(
+      NodePath.join(upstreamRepo, "skills", "alpha", "SKILL.md"),
+      "---\ndescription: Alpha skill\n---\n\n# Alpha v2\n",
+      "utf8",
+    );
+    await runGit(upstreamRepo, ["add", "skills/alpha/SKILL.md"]);
+    await runGit(upstreamRepo, ["commit", "--no-verify", "-m", "feat: alpha v2"]);
+
+    const syncOut = await execFileAsync("python3", [scriptPath, "sync"], { cwd: unifyDir, env });
+    expect(syncOut.stdout).toContain("skills/alpha/SKILL.md");
+    expect(syncOut.stdout).toContain("feat: alpha v2");
+
+    await execFileAsync("python3", [scriptPath, "pin", "sample-skills"], { cwd: unifyDir, env });
+    const statusOut = await execFileAsync("python3", [scriptPath, "status"], {
+      cwd: unifyDir,
+      env,
+    });
+    expect(statusOut.stdout).toContain("unchanged since reviewed");
+
+    await execFileAsync("python3", [scriptPath, "move", "sample-skills", "--root"], {
+      cwd: unifyDir,
+      env,
+    });
+    expect(
+      await NodeFSP.stat(NodePath.join(skillsDir, "raw", "sample-skills", ".git")),
+    ).toBeTruthy();
+
+    await execFileAsync("python3", [scriptPath, "remove", "sample-skills"], {
+      cwd: unifyDir,
+      env,
+    });
+    await expect(
+      NodeFSP.access(NodePath.join(skillsDir, "raw", "sample-skills")),
+    ).rejects.toThrow();
+  });
+
+  it("composes 4-layer instructions from global.md for normal threads and injects locked Maintainer contract for unify threads", async () => {
+    const unifyDir = await makeTempDir("t3-unify-ovl-");
+    const skillsDir = NodePath.join(unifyDir, "skills");
+    const agentsDir = NodePath.join(unifyDir, "agents");
     const stateDir = await makeTempDir("t3-skills-ovl-state-");
     const workspaceRoot = await makeTempDir("t3-skills-workspace-");
     const worktreeDir = await makeTempDir("t3-skills-worktree-");
-    const globalAgentsPath = NodePath.join(await makeTempDir("t3-skills-global-"), "AGENTS.md");
 
-    await NodeFSP.writeFile(globalAgentsPath, "GLOBAL_RULE_1", "utf8");
+    await ensureUnifyWorkspace({ unifyDir, skillsDir, agentsDir });
+    const savedPrompt = await writeGlobalPrompt("ARCH_LINUX_TOOLS_RULE_1", unifyDir);
+    expect((await readGlobalPrompt(unifyDir)).content).toBe("ARCH_LINUX_TOOLS_RULE_1\n");
     await NodeFSP.writeFile(NodePath.join(workspaceRoot, "AGENTS.md"), "WORKSPACE_RULE_2", "utf8");
 
-    await ensureSkillsGitRepo(skillsDir);
     const setDir = NodePath.join(skillsDir, "collections", "review");
     await NodeFSP.mkdir(NodePath.join(setDir, "skills", "code-review"), { recursive: true });
     await NodeFSP.writeFile(
@@ -317,9 +369,10 @@ describe("personal curated skills engine", () => {
 
     const staged = await prepareThreadPersonalOverlay({
       stateDir,
+      unifyDir,
       skillsDir,
       agentsDir,
-      globalAgentsMdPath: globalAgentsPath,
+      globalPromptPath: savedPrompt.filePath,
       threadId: "thread-1",
       providerSessionId: "sess-1",
       driver: "claudeAgent",
@@ -330,7 +383,9 @@ describe("personal curated skills engine", () => {
     expect(staged).not.toBeNull();
     const { overlay, snapshot, recordSnapshot, cleanup } = staged!;
 
-    const idx1 = overlay.renderedInstructions.indexOf("GLOBAL_RULE_1");
+    // Normal coding thread receives global.md, never the unify Maintainer contract.
+    expect(overlay.renderedInstructions).not.toContain("HARD SCOPE & BOUNDARIES");
+    const idx1 = overlay.renderedInstructions.indexOf("ARCH_LINUX_TOOLS_RULE_1");
     const idx2 = overlay.renderedInstructions.indexOf("WORKSPACE_RULE_2");
     const idx3 = overlay.renderedInstructions.indexOf("SKILLSET_RULE_3");
     const idx4 = overlay.renderedInstructions.indexOf("AGENT_RULE_4");
@@ -343,16 +398,13 @@ describe("personal curated skills engine", () => {
     expect(overlay.stagedSkillsDir).toBeTruthy();
     expect(overlay.skillRoots.length).toBe(1);
 
-    // Antigravity skills.json uses exact { entries: [{ path: ".agents/skills" }] } schema.
     const agySkillsJson = JSON.parse(
       await NodeFSP.readFile(NodePath.join(overlay.tempDir, ".agents", "skills.json"), "utf8"),
     ) as { entries: Array<{ path: string }> };
     expect(agySkillsJson.entries).toEqual([{ path: ".agents/skills" }]);
 
-    // Worktree remains untouched.
     expect(await NodeFSP.readdir(worktreeDir)).toEqual([]);
 
-    // Snapshot is deferred until recordSnapshot() is called (after session open succeeds).
     expect(await listEffectiveOverlaySnapshots(stateDir, "thread-1")).toEqual([]);
     await recordSnapshot();
 
@@ -367,46 +419,33 @@ describe("personal curated skills engine", () => {
       "skill-set",
       "agent",
     ]);
-    expect(snapshots[0]?.instructionLayers[3]?.sourcePath).toBe(agent.filePath);
 
     const tempDirPath = overlay.tempDir;
     await cleanup();
     await expect(NodeFSP.access(tempDirPath)).rejects.toThrow();
-  });
 
-  it("hardens Skill Maintainer launch specs against flag injection and reports sandbox accuracy", async () => {
-    expect(MAINTAINER_CLI_DESCRIPTORS.find((d) => d.id === "codex")?.sandboxed).toBe(true);
-    expect(MAINTAINER_CLI_DESCRIPTORS.find((d) => d.id === "claude-code")?.sandboxed).toBe(false);
-    expect(MAINTAINER_CLI_DESCRIPTORS.find((d) => d.id === "agy")?.sandboxed).toBe(false);
-
-    const skillsDir = await makeTempDir("t3-skills-maint-");
-    await expect(
-      buildMaintainerLaunchSpec(skillsDir, {
-        cli: "pi",
-        model: "--evil-flag",
-        prompt: "Curate alpha",
-      }),
-    ).rejects.toThrow(/Invalid model/i);
-
-    const spec = await buildMaintainerLaunchSpec(skillsDir, {
-      cli: "claude-code",
-      model: "claude-sonnet-4-5",
-      prompt: "- Curate alpha into core",
+    // Maintainer thread running in unifyDir automatically gets locked Maintainer contract + built-in skill.
+    const maintainerStaged = await prepareThreadPersonalOverlay({
+      stateDir,
+      unifyDir,
+      skillsDir,
+      agentsDir,
+      threadId: "thread-maintainer",
+      providerSessionId: "sess-m1",
+      driver: "codex",
+      cwd: unifyDir,
     });
+    expect(maintainerStaged).not.toBeNull();
     try {
-      expect(spec.command).toBe("claude");
-      expect(spec.args).toContain("--append-system-prompt-file");
-      const dashIdx = spec.args.indexOf("--");
-      expect(dashIdx).toBeGreaterThan(-1);
-      expect(spec.args[dashIdx + 1]).toBe("- Curate alpha into core");
-
-      const fileIdx = spec.args.indexOf("--append-system-prompt-file");
-      const promptFile = spec.args[fileIdx + 1]!;
-      const fileText = await NodeFSP.readFile(promptFile, "utf8");
-      expect(fileText.trim()).toBe(LOCKED_MAINTAINER_INSTRUCTIONS.trim());
-      expect(spec.env.UNIFY_SKILLS_DIR).toBe(skillsDir);
+      expect(maintainerStaged!.overlay.renderedInstructions).toContain("HARD SCOPE & BOUNDARIES");
+      expect(maintainerStaged!.overlay.renderedInstructions).toContain("ARCH_LINUX_TOOLS_RULE_1");
+      expect(maintainerStaged!.overlay.skillNames).toContain("unify-maintainer");
+      expect(maintainerStaged!.snapshot.instructionLayers.map((l) => l.layer)).toEqual([
+        "maintainer",
+        "global",
+      ]);
     } finally {
-      await spec.cleanup();
+      await maintainerStaged!.cleanup();
     }
   });
 });

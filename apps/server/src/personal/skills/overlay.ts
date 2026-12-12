@@ -10,7 +10,12 @@ import type { PersonalSkillOverlay } from "@t3tools/provider-core/server/Provide
 
 import { getAgentById } from "../agents/store.ts";
 import type { PersonalAgent } from "../agents/types.ts";
-import { resolveAgentsDir, resolveGlobalAgentsMdPath, resolveSkillsDir } from "./config.ts";
+import {
+  resolveAgentsDir,
+  resolveGlobalPromptPath,
+  resolveSkillsDir,
+  resolveUnifyHomeDir,
+} from "./config.ts";
 import { runGit } from "./git.ts";
 import { discoverSkillSets, readSafeContainedTextFile } from "./library.ts";
 import { getThreadSelection, recordEffectiveOverlaySnapshot } from "./stateStore.ts";
@@ -20,9 +25,16 @@ import type {
   SkillEntry,
   SkillSetEntry,
 } from "./types.ts";
+import {
+  buildLockedMaintainerInstructions,
+  buildMaintainerSkillMd,
+  ensureUnifyWorkspace,
+  isUnifyWorkspaceCwd,
+} from "./workspace.ts";
 
 const OVERLAY_TEMP_PREFIX = "t3-skill-overlay-";
 const STALE_OVERLAY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const BUILTIN_MAINTAINER_SKILL_NAME = "unify-maintainer";
 let staleSweepStarted = false;
 
 export interface ResolvedSkillAttachment {
@@ -137,10 +149,13 @@ async function areDistinctPaths(left: string, right: string): Promise<boolean> {
 }
 
 async function composeLayeredInstructions(input: {
+  readonly unifyDir: string;
   readonly skillsDir: string;
-  readonly globalAgentsMdPath: string;
+  readonly agentsDir: string;
+  readonly globalPromptPath: string;
   readonly workspaceRootDir: string | null;
   readonly isWorktreeRun: boolean;
+  readonly isMaintainerSession: boolean;
   readonly sets: ReadonlyArray<SkillSetEntry>;
   readonly agent: PersonalAgent | null;
 }): Promise<{
@@ -152,15 +167,30 @@ async function composeLayeredInstructions(input: {
   const layers: InstructionLayerRecord[] = [];
   const warnings: string[] = [];
 
-  const globalInstructions = await readOptionalMarkdown(input.globalAgentsMdPath);
+  if (input.isMaintainerSession) {
+    const lockedMaintainer = buildLockedMaintainerInstructions({
+      unifyDir: input.unifyDir,
+      skillsDir: input.skillsDir,
+      agentsDir: input.agentsDir,
+    });
+    sections.push(`<!-- Maintainer Contract (${input.unifyDir}) -->\n${lockedMaintainer}`);
+    layers.push({
+      layer: "maintainer",
+      label: "Unify Maintainer Contract",
+      sourcePath: NodePath.join(input.unifyDir, "AGENTS.md"),
+      length: lockedMaintainer.length,
+    });
+  }
+
+  const globalInstructions = await readOptionalMarkdown(input.globalPromptPath);
   if (globalInstructions !== null) {
     sections.push(
-      `<!-- Layer 1: User Global Instructions (${input.globalAgentsMdPath}) -->\n${globalInstructions}`,
+      `<!-- Layer 1: Global Prompt (${input.globalPromptPath}) -->\n${globalInstructions}`,
     );
     layers.push({
       layer: "global",
-      label: "User Global Instructions",
-      sourcePath: input.globalAgentsMdPath,
+      label: "Global Prompt",
+      sourcePath: input.globalPromptPath,
       length: globalInstructions.length,
     });
   }
@@ -255,9 +285,10 @@ async function resolveWorktreeMainRoot(cwd: string | null): Promise<string | nul
 
 export async function prepareThreadPersonalOverlay(input: {
   readonly stateDir: string;
+  readonly unifyDir?: string;
   readonly skillsDir?: string;
   readonly agentsDir?: string;
-  readonly globalAgentsMdPath?: string;
+  readonly globalPromptPath?: string;
   readonly threadId: string;
   readonly providerSessionId: string;
   readonly driver: string;
@@ -268,13 +299,21 @@ export async function prepareThreadPersonalOverlay(input: {
 }): Promise<StagedPersonalOverlay | null> {
   sweepStaleOverlayDirsOnce();
 
+  const unifyDir = input.unifyDir ?? resolveUnifyHomeDir();
+  const skillsDir = input.skillsDir ?? (await resolveSkillsDir());
+  const agentsDir = input.agentsDir ?? (await resolveAgentsDir());
+  const isMaintainerSession = await isUnifyWorkspaceCwd(input.cwd, unifyDir);
+
+  if (isMaintainerSession) {
+    await ensureUnifyWorkspace({ unifyDir, skillsDir, agentsDir });
+  }
+
   const effectiveWorkspaceRoot =
     input.workspaceRootDir ?? (await resolveWorktreeMainRoot(input.cwd));
   const selection = await getThreadSelection(input.stateDir, input.threadId);
   const warnings: string[] = [];
   let agent: PersonalAgent | null = null;
   if (selection?.agentId != null) {
-    const agentsDir = input.agentsDir ?? (await resolveAgentsDir());
     const lookup = await getAgentById(agentsDir, selection.agentId);
     agent = lookup.agent;
     if (lookup.issue !== null) {
@@ -292,19 +331,21 @@ export async function prepareThreadPersonalOverlay(input: {
       : [...(agent?.skillSets ?? []), ...(selection?.skillSets ?? [])];
   const uniqueSetNames = [...new Set(requestedSetNames)];
 
-  const globalAgentsMdPath = input.globalAgentsMdPath ?? resolveGlobalAgentsMdPath();
+  const globalPromptPath = input.globalPromptPath ?? resolveGlobalPromptPath(unifyDir);
   const isWorktreeRun =
     effectiveWorkspaceRoot !== null &&
     input.cwd !== null &&
     (await areDistinctPaths(effectiveWorkspaceRoot, input.cwd));
 
-  const skillsDir = input.skillsDir ?? (await resolveSkillsDir());
   const validated = await validateAndResolveSkillSets(skillsDir, uniqueSetNames);
   const composed = await composeLayeredInstructions({
+    unifyDir,
     skillsDir,
-    globalAgentsMdPath,
+    agentsDir,
+    globalPromptPath,
     workspaceRootDir: effectiveWorkspaceRoot,
     isWorktreeRun,
+    isMaintainerSession,
     sets: validated.sets,
     agent,
   });
@@ -314,6 +355,7 @@ export async function prepareThreadPersonalOverlay(input: {
     validated.skills.length === 0 &&
     composed.renderedInstructions.length === 0 &&
     !isWorktreeRun &&
+    !isMaintainerSession &&
     warnings.length === 0 &&
     agent === null
   ) {
@@ -335,15 +377,50 @@ export async function prepareThreadPersonalOverlay(input: {
       await NodeFSP.writeFile(instructionsFilePath, `${composed.renderedInstructions}\n`, "utf8");
     }
 
+    const skillNames: string[] = [];
+    const skillRoots: string[] = [];
+    const snapshotSkills: Array<{
+      readonly name: string;
+      readonly skillSet: string;
+      readonly sourceDir: string;
+    }> = [];
+
     let stagedSkillsDir: string | null = null;
-    if (validated.skills.length > 0) {
+    if (validated.skills.length > 0 || isMaintainerSession) {
       stagedSkillsDir = NodePath.join(tempDir, "skills");
+      await NodeFSP.mkdir(stagedSkillsDir, { recursive: true });
+
       for (const entry of validated.skills) {
         await createSymlinkOrCopy(
           entry.skill.dirPath,
           NodePath.join(stagedSkillsDir, entry.skill.name),
         );
+        skillNames.push(entry.skill.name);
+        skillRoots.push(entry.skill.dirPath);
+        snapshotSkills.push({
+          name: entry.skill.name,
+          skillSet: entry.skillSet,
+          sourceDir: entry.skill.dirPath,
+        });
       }
+
+      if (isMaintainerSession && !skillNames.includes(BUILTIN_MAINTAINER_SKILL_NAME)) {
+        const builtinDir = NodePath.join(stagedSkillsDir, BUILTIN_MAINTAINER_SKILL_NAME);
+        await NodeFSP.mkdir(builtinDir, { recursive: true });
+        await NodeFSP.writeFile(
+          NodePath.join(builtinDir, "SKILL.md"),
+          buildMaintainerSkillMd({ unifyDir, skillsDir, agentsDir }),
+          "utf8",
+        );
+        skillNames.push(BUILTIN_MAINTAINER_SKILL_NAME);
+        skillRoots.push(builtinDir);
+        snapshotSkills.push({
+          name: BUILTIN_MAINTAINER_SKILL_NAME,
+          skillSet: "unify-builtin",
+          sourceDir: builtinDir,
+        });
+      }
+
       // Native provider directory layouts inside tempDir so provider-core stays vendor-neutral:
       // - Claude Code (--add-dir <tempDir>) reads .claude/skills/<name>/SKILL.md
       // - Antigravity (extraRoot <tempDir>) reads .agents/skills/<name>/SKILL.md and .agents/skills.json
@@ -361,8 +438,8 @@ export async function prepareThreadPersonalOverlay(input: {
       overlayId,
       threadId: input.threadId,
       skillSets: validated.sets.map((set) => set.name),
-      skillNames: validated.skills.map((entry) => entry.skill.name),
-      skillRoots: validated.skills.map((entry) => entry.skill.dirPath),
+      skillNames,
+      skillRoots,
       stagedSkillsDir,
       renderedInstructions: composed.renderedInstructions,
       instructionsFilePath,
@@ -380,11 +457,7 @@ export async function prepareThreadPersonalOverlay(input: {
       agentName: agent?.name ?? null,
       agentDefaultSkillSets: agent?.skillSets ?? [],
       skillSets: overlay.skillSets,
-      skills: validated.skills.map((entry) => ({
-        name: entry.skill.name,
-        skillSet: entry.skillSet,
-        sourceDir: entry.skill.dirPath,
-      })),
+      skills: snapshotSkills,
       instructionLayers: composed.layers,
       renderedInstructions: composed.renderedInstructions,
       workspaceDir,

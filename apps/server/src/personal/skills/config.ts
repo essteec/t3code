@@ -6,14 +6,18 @@ import * as NodePath from "node:path";
 const UNIFY_HOME_DIR_NAME = ".unify";
 const DEFAULT_SKILLS_SUBDIR = "skills";
 const DEFAULT_AGENTS_SUBDIR = "agents";
+const GLOBAL_PROMPT_FILENAME = "global.md";
+const MAINTAINER_AGENTS_FILENAME = "AGENTS.md";
+const MAINTAINER_SCRIPTS_DIRNAME = "scripts";
+const SOURCES_HELPER_SCRIPT_NAME = "sources.py";
 export const SOURCES_FILENAME = "sources.json";
 export const SYNC_LOCK_FILENAME = ".sync-lock.json";
 const RAW_DIR_NAME = "raw";
-export const COLLECTIONS_DIR_NAME = "collections";
+const COLLECTIONS_DIR_NAME = "collections";
 
 const GIT_SHA_PATTERN = /^[0-9a-f]{40,64}$/i;
-const GIT_REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const SCP_GIT_URL_PATTERN = /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s]+$/;
+const GITHUB_SHORTHAND_PATTERN = /^([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
 
 const keyLocks = new Map<string, Promise<unknown>>();
 
@@ -48,7 +52,7 @@ function expandTilde(filePath: string): string {
   return filePath;
 }
 
-function resolveUnifyHomeDir(): string {
+export function resolveUnifyHomeDir(): string {
   const fromEnv = globalThis.process?.env?.UNIFY_HOME?.trim();
   if (fromEnv) {
     return NodePath.resolve(expandTilde(fromEnv));
@@ -56,8 +60,20 @@ function resolveUnifyHomeDir(): string {
   return NodePath.join(NodeOS.homedir(), UNIFY_HOME_DIR_NAME);
 }
 
-export function resolveGlobalAgentsMdPath(): string {
-  return NodePath.join(resolveUnifyHomeDir(), "AGENTS.md");
+export function resolveGlobalPromptPath(unifyDir = resolveUnifyHomeDir()): string {
+  return NodePath.join(unifyDir, GLOBAL_PROMPT_FILENAME);
+}
+
+export function resolveMaintainerAgentsMdPath(unifyDir = resolveUnifyHomeDir()): string {
+  return NodePath.join(unifyDir, MAINTAINER_AGENTS_FILENAME);
+}
+
+export function resolveMaintainerScriptsDir(unifyDir = resolveUnifyHomeDir()): string {
+  return NodePath.join(unifyDir, MAINTAINER_SCRIPTS_DIRNAME);
+}
+
+export function resolveSourcesHelperScriptPath(unifyDir = resolveUnifyHomeDir()): string {
+  return NodePath.join(resolveMaintainerScriptsDir(unifyDir), SOURCES_HELPER_SCRIPT_NAME);
 }
 
 async function resolveUnifyConfiguredDir(
@@ -124,6 +140,26 @@ export function sanitizeSlug(input: string): string {
   return cleaned;
 }
 
+export function normalizeAndValidateCategory(raw: string | null | undefined): string | null {
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (/[/\\\0]/.test(trimmed) || trimmed.startsWith("-") || trimmed.includes("..")) {
+    throw new Error(
+      `Invalid category "${raw}". Use a single folder name (e.g. "testing", "security").`,
+    );
+  }
+  const slug = sanitizeSlug(trimmed);
+  if (slug.length === 0) {
+    throw new Error(`Invalid category "${raw}". Use alphanumeric characters, "-", "_", or ".".`);
+  }
+  return slug;
+}
+
 export function isValidGitSha(value: string): boolean {
   return GIT_SHA_PATTERN.test(value.trim());
 }
@@ -136,35 +172,28 @@ export function assertValidGitSha(value: string, label = "SHA"): string {
   return trimmed;
 }
 
-export function assertValidGitRef(value: string): string {
-  const trimmed = value.trim();
-  if (
-    !GIT_REF_PATTERN.test(trimmed) ||
-    trimmed.includes("..") ||
-    trimmed.includes("//") ||
-    trimmed.includes("@{") ||
-    trimmed.endsWith("/") ||
-    trimmed.endsWith(".lock")
-  ) {
-    throw new Error(`Invalid git ref: "${value}".`);
-  }
-  return trimmed;
-}
-
 export function assertValidSourceUrl(
   value: string,
   options?: { readonly allowLocalPaths?: boolean },
 ): string {
   const trimmed = value.trim();
   if (trimmed.length === 0) {
-    throw new Error("Skill Source URL is required.");
+    throw new Error("Repository URL is required.");
   }
   if (trimmed.startsWith("-") || /[\r\n\0]/.test(trimmed)) {
-    throw new Error(`Invalid Skill Source URL: "${value}".`);
+    throw new Error(`Invalid repository URL: "${value}".`);
   }
   if (/^ext::/i.test(trimmed)) {
     throw new Error("The git ext:: remote helper protocol is not allowed.");
   }
+
+  const shorthand = trimmed.match(GITHUB_SHORTHAND_PATTERN);
+  if (shorthand) {
+    const owner = shorthand[1] ?? "";
+    const repo = (shorthand[2] ?? "").replace(/\.git$/i, "");
+    return `https://github.com/${owner}/${repo}`;
+  }
+
   const allowLocal = options?.allowLocalPaths ?? false;
   if (/^(https?|ssh):\/\//i.test(trimmed) || SCP_GIT_URL_PATTERN.test(trimmed)) {
     return trimmed;
@@ -173,8 +202,76 @@ export function assertValidSourceUrl(
     return trimmed;
   }
   throw new Error(
-    `Unsupported Skill Source URL "${value}". Use https://, http://, ssh://, or git@host:owner/repo.`,
+    `Unsupported repository URL "${value}". Use owner/repo, https://..., ssh://..., or git@host:owner/repo.`,
   );
+}
+
+export interface ParsedSourceMetadata {
+  readonly url: string;
+  readonly name: string;
+  readonly id: string;
+  readonly folderName: string;
+}
+
+export function parseSourceUrlMetadata(
+  rawUrl: string,
+  options?: { readonly allowLocalPaths?: boolean },
+): ParsedSourceMetadata {
+  const normalizedUrl = assertValidSourceUrl(rawUrl, options);
+  const withoutTrailingSlash = normalizedUrl.replace(/\/+$/, "");
+
+  let owner: string | null = null;
+  let repo: string | null = null;
+
+  if (/^(https?|ssh):\/\//i.test(withoutTrailingSlash)) {
+    try {
+      const parsed = new URL(withoutTrailingSlash);
+      const parts = parsed.pathname
+        .split("/")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      if (parts.length >= 2) {
+        owner = parts[parts.length - 2] ?? null;
+        repo = (parts[parts.length - 1] ?? "").replace(/\.git$/i, "") || null;
+      } else if (parts.length === 1) {
+        repo = (parts[0] ?? "").replace(/\.git$/i, "") || null;
+      }
+    } catch {
+      // Fall through to generic slug derivation.
+    }
+  } else if (SCP_GIT_URL_PATTERN.test(withoutTrailingSlash)) {
+    const colonIndex = withoutTrailingSlash.indexOf(":");
+    const pathPart = colonIndex >= 0 ? withoutTrailingSlash.slice(colonIndex + 1) : "";
+    const parts = pathPart
+      .split("/")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    if (parts.length >= 2) {
+      owner = parts[parts.length - 2] ?? null;
+      repo = (parts[parts.length - 1] ?? "").replace(/\.git$/i, "") || null;
+    } else if (parts.length === 1) {
+      repo = (parts[0] ?? "").replace(/\.git$/i, "") || null;
+    }
+  } else {
+    const base = NodePath.basename(withoutTrailingSlash).replace(/\.git$/i, "");
+    if (base.length > 0) {
+      repo = base;
+    }
+  }
+
+  const name = owner && repo ? `${owner}/${repo}` : (repo ?? withoutTrailingSlash);
+  const folderCandidate = owner && repo ? `${owner}-${repo}` : name;
+  const id = sanitizeSlug(folderCandidate);
+  if (id.length === 0) {
+    throw new Error(`Could not derive a valid folder name from "${rawUrl}".`);
+  }
+
+  return {
+    url: normalizedUrl,
+    name,
+    id,
+    folderName: id,
+  };
 }
 
 export function normalizeAndValidateWatchedPaths(
@@ -200,14 +297,6 @@ export function normalizeAndValidateWatchedPaths(
   return normalized;
 }
 
-export function deriveMirrorFolderName(sourceId: string): string {
-  const slug = sanitizeSlug(sourceId);
-  if (slug.length === 0) {
-    throw new Error(`Invalid source ID for mirror directory: "${sourceId}".`);
-  }
-  return slug;
-}
-
 export async function isRealPathInsideDir(parentDir: string, targetPath: string): Promise<boolean> {
   try {
     const [realParent, realTarget] = await Promise.all([
@@ -216,6 +305,22 @@ export async function isRealPathInsideDir(parentDir: string, targetPath: string)
     ]);
     const relative = NodePath.relative(realParent, realTarget);
     return relative !== "" && !relative.startsWith("..") && !NodePath.isAbsolute(relative);
+  } catch {
+    return false;
+  }
+}
+
+export async function isRealPathSameOrInsideDir(
+  parentDir: string,
+  targetPath: string,
+): Promise<boolean> {
+  try {
+    const [realParent, realTarget] = await Promise.all([
+      NodeFSP.realpath(parentDir),
+      NodeFSP.realpath(targetPath),
+    ]);
+    const relative = NodePath.relative(realParent, realTarget);
+    return relative === "" || (!relative.startsWith("..") && !NodePath.isAbsolute(relative));
   } catch {
     return false;
   }

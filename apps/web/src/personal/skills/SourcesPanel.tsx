@@ -1,350 +1,325 @@
 /* oxlint-disable t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs */
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ExternalLinkIcon,
+  FolderIcon,
+  FolderOpenIcon,
   GitBranchIcon,
-  PencilIcon,
-  PinIcon,
+  MessageSquarePlusIcon,
   PlusIcon,
-  RefreshCwIcon,
   Trash2Icon,
-  XIcon,
 } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
-import { deleteSkillSource, pinSkillSource, saveSkillSource, syncSkillSources } from "./api";
-import type { SkillSource, SourceWithStatus } from "./types";
+import { addSkillSource, deleteSkillSource } from "./api";
+import type { SourceWithStatus } from "./types";
 
 interface SourcesPanelProps {
   readonly environmentId: EnvironmentId | null;
+  readonly skillsDir: string;
   readonly sources: ReadonlyArray<SourceWithStatus>;
+  readonly categories: ReadonlyArray<string>;
   readonly onRefresh: () => Promise<void>;
-  readonly onError: (message: string) => void;
+  readonly onError: (message: string | null) => void;
+  readonly onOpenMaintainer: () => void;
+  readonly openingMaintainer: boolean;
 }
 
-export function SourcesPanel({ environmentId, sources, onRefresh, onError }: SourcesPanelProps) {
-  const [editingSourceId, setEditingSourceId] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [url, setUrl] = useState("");
-  const [ref, setRef] = useState("");
-  const [watchedPathsInput, setWatchedPathsInput] = useState("skills/");
-  const [saving, setSaving] = useState(false);
-  const [busySourceIds, setBusySourceIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [syncingAll, setSyncingAll] = useState(false);
-  const [expandedDiffId, setExpandedDiffId] = useState<string | null>(null);
+function isExternalHttpUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url);
+}
 
-  const setSourceBusy = (sourceId: string, busy: boolean) => {
+export function SourcesPanel({
+  environmentId,
+  skillsDir,
+  sources,
+  categories,
+  onRefresh,
+  onError,
+  onOpenMaintainer,
+  openingMaintainer,
+}: SourcesPanelProps) {
+  const [url, setUrl] = useState("");
+  const [category, setCategory] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [busySourceIds, setBusySourceIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [collapsedCategories, setCollapsedCategories] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
+  const handleAddSource = async () => {
+    const trimmedUrl = url.trim();
+    if (!trimmedUrl || adding) return;
+    setAdding(true);
+    onError(null);
+    try {
+      await addSkillSource(
+        {
+          url: trimmedUrl,
+          category: category.trim() || null,
+        },
+        environmentId,
+      );
+      setUrl("");
+      setCategory("");
+      await onRefresh();
+    } catch (error) {
+      onError(error instanceof Error ? error.message : String(error));
+    }
+    setAdding(false);
+  };
+
+  const handleDeleteSource = async (sourceId: string) => {
+    setBusySourceIds((current) => new Set([...current, sourceId]));
+    setConfirmDeleteId(null);
+    onError(null);
+    try {
+      await deleteSkillSource(sourceId, environmentId);
+      await onRefresh();
+    } catch (error) {
+      onError(error instanceof Error ? error.message : String(error));
+    }
     setBusySourceIds((current) => {
       const next = new Set(current);
-      if (busy) {
-        next.add(sourceId);
+      next.delete(sourceId);
+      return next;
+    });
+  };
+
+  const toggleCategory = (catName: string) => {
+    setCollapsedCategories((current) => {
+      const next = new Set(current);
+      if (next.has(catName)) {
+        next.delete(catName);
       } else {
-        next.delete(sourceId);
+        next.add(catName);
       }
       return next;
     });
   };
 
-  const resetForm = () => {
-    setEditingSourceId(null);
-    setName("");
-    setUrl("");
-    setRef("");
-    setWatchedPathsInput("skills/");
-  };
-
-  const startEditSource = (source: SkillSource) => {
-    setEditingSourceId(source.id);
-    setName(source.name);
-    setUrl(source.url);
-    setRef(source.ref ?? "");
-    setWatchedPathsInput(source.watchedPaths.join(", "));
-  };
-
-  const handleSaveSource = async () => {
-    if (!url.trim()) return;
-    setSaving(true);
-    try {
-      const watchedPaths = watchedPathsInput
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter((entry) => entry.length > 0);
-      await saveSkillSource(
-        {
-          ...(editingSourceId ? { id: editingSourceId } : {}),
-          name: name.trim() || url.trim(),
-          url: url.trim(),
-          ref: ref.trim() || null,
-          watchedPaths,
-        },
-        environmentId,
-      );
-      resetForm();
-      await onRefresh();
-    } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
+  const rootSources = sources.filter((entry) => entry.source.category === null);
+  const groupedByCategory = new Map<string, Array<SourceWithStatus>>();
+  for (const entry of sources) {
+    const cat = entry.source.category;
+    if (!cat) continue;
+    const bucket = groupedByCategory.get(cat);
+    if (bucket) {
+      bucket.push(entry);
+    } else {
+      groupedByCategory.set(cat, [entry]);
     }
-    setSaving(false);
-  };
+  }
+  const sortedCategoryNames = [...groupedByCategory.keys()].toSorted((a, b) => a.localeCompare(b));
 
-  const handleSyncAll = async () => {
-    setSyncingAll(true);
-    try {
-      await syncSkillSources(undefined, environmentId);
-      await onRefresh();
-    } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
-    }
-    setSyncingAll(false);
-  };
+  const renderRepoRow = (entry: SourceWithStatus, indented: boolean) => {
+    const { source, headSha } = entry;
+    const isBusy = busySourceIds.has(source.id);
+    const isConfirming = confirmDeleteId === source.id;
 
-  const handleSyncOne = async (sourceId: string) => {
-    setSourceBusy(sourceId, true);
-    try {
-      await syncSkillSources(sourceId, environmentId);
-      await onRefresh();
-      setExpandedDiffId(sourceId);
-    } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
-    }
-    setSourceBusy(sourceId, false);
-  };
+    return (
+      <div
+        key={source.id}
+        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-muted/35 ${
+          indented ? "pl-9" : ""
+        }`}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="truncate text-sm font-medium">{source.name}</span>
+              <span className="font-mono text-xs text-muted-foreground">
+                ./{source.relativePath}
+              </span>
+              {headSha ? (
+                <Badge variant="outline" size="sm">
+                  {headSha.slice(0, 7)}
+                </Badge>
+              ) : null}
+            </div>
+          </div>
+        </div>
 
-  const handlePinOne = async (sourceId: string) => {
-    setSourceBusy(sourceId, true);
-    try {
-      await pinSkillSource(sourceId, undefined, environmentId);
-      await onRefresh();
-    } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
-    }
-    setSourceBusy(sourceId, false);
-  };
+        <div className="flex shrink-0 items-center gap-1">
+          {isExternalHttpUrl(source.url) ? (
+            <a
+              href={source.url}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={`Open ${source.name}`}
+              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <ExternalLinkIcon className="size-3.5" />
+            </a>
+          ) : null}
 
-  const handleDeleteOne = async (sourceId: string) => {
-    setSourceBusy(sourceId, true);
-    try {
-      await deleteSkillSource(sourceId, environmentId);
-      if (editingSourceId === sourceId) {
-        resetForm();
-      }
-      await onRefresh();
-    } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
-    }
-    setSourceBusy(sourceId, false);
+          {isConfirming ? (
+            <>
+              <Button
+                size="xs"
+                variant="destructive"
+                disabled={isBusy}
+                onClick={() => {
+                  void handleDeleteSource(source.id);
+                }}
+              >
+                Delete
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={isBusy}
+                onClick={() => setConfirmDeleteId(null)}
+              >
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={isBusy}
+              aria-label={`Delete ${source.name}`}
+              onClick={() => setConfirmDeleteId(source.id)}
+            >
+              <Trash2Icon className="size-3.5" />
+            </Button>
+          )}
+        </div>
+      </div>
+    );
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="rounded-lg border bg-card p-4">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold">
-              {editingSourceId
-                ? `Edit Skill Source (${editingSourceId})`
-                : "Register Upstream Skill Source"}
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              Zero-token deterministic mirrors (blobless clones) filtered strictly to watched paths.
-            </p>
+    <div className="flex flex-col gap-5">
+      <section className="rounded-xl border bg-card p-3.5">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="min-w-0 flex-1">
+            <Input
+              placeholder="Repository URL or owner/repo (e.g. https://github.com/anthropics/skills)"
+              value={url}
+              disabled={adding}
+              onChange={(event) => setUrl(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void handleAddSource();
+                }
+              }}
+            />
+          </div>
+          <div className="w-full sm:w-48">
+            <Input
+              list="unify-source-categories"
+              placeholder="Category folder (optional)"
+              value={category}
+              disabled={adding}
+              onChange={(event) => setCategory(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void handleAddSource();
+                }
+              }}
+            />
+            <datalist id="unify-source-categories">
+              {categories.map((cat) => (
+                <option key={cat} value={cat} />
+              ))}
+            </datalist>
           </div>
           <Button
             size="sm"
-            variant="outline"
-            disabled={syncingAll || busySourceIds.size > 0 || sources.length === 0}
+            disabled={adding || !url.trim()}
             onClick={() => {
-              void handleSyncAll();
+              void handleAddSource();
             }}
           >
-            <RefreshCwIcon className="size-3.5" />
-            {syncingAll ? "Syncing..." : "Sync All"}
+            <PlusIcon className="size-3.5" />
+            {adding ? "Cloning..." : "Add"}
           </Button>
         </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          Clones into{" "}
+          <span className="font-mono">
+            {category.trim() ? `./${category.trim().toLowerCase()}/<repo>` : "./<repo>"}
+          </span>{" "}
+          inside <span className="font-mono">{skillsDir}/raw</span>. Or ask the{" "}
+          <span className="font-medium text-foreground">unify</span> Maintainer to add, organize,
+          and sync repos for you.
+        </p>
+      </section>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Input
-            placeholder="Name (e.g. mattpocock-skills)"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-          <Input
-            placeholder="Git URL (https://github.com/owner/repo.git)"
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-          />
-          <Input
-            placeholder="Watched paths, comma-separated (e.g. skills/, rules/)"
-            value={watchedPathsInput}
-            onChange={(event) => setWatchedPathsInput(event.target.value)}
-          />
-          <div className="flex gap-2">
-            <Input
-              placeholder="Branch or ref (optional)"
-              value={ref}
-              onChange={(event) => setRef(event.target.value)}
-            />
+      <section className="flex flex-col gap-2">
+        <div className="flex items-center justify-between px-1">
+          <span className="font-mono text-xs text-muted-foreground">{skillsDir}/raw/</span>
+          <span className="text-xs text-muted-foreground">
+            {sources.length} {sources.length === 1 ? "repository" : "repositories"}
+          </span>
+        </div>
+
+        {sources.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed px-6 py-10 text-center">
+            <p className="text-sm text-muted-foreground">
+              No upstream repositories yet. Paste a GitHub URL above or ask the{" "}
+              <span className="font-medium text-foreground">unify</span> Maintainer to set up your
+              sources.
+            </p>
             <Button
               size="sm"
-              disabled={saving || !url.trim()}
-              onClick={() => {
-                void handleSaveSource();
-              }}
+              variant="outline"
+              disabled={openingMaintainer}
+              onClick={onOpenMaintainer}
             >
-              <PlusIcon className="size-3.5" />
-              {saving ? "Saving..." : editingSourceId ? "Update" : "Add"}
+              <MessageSquarePlusIcon className="size-3.5" />
+              Open unify Maintainer
             </Button>
-            {editingSourceId ? (
-              <Button size="sm" variant="ghost" onClick={resetForm}>
-                <XIcon className="size-3.5" />
-                Cancel
-              </Button>
-            ) : null}
           </div>
-        </div>
-      </div>
-
-      {sources.length === 0 ? (
-        <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-          No upstream Skill Sources registered yet. Add a repository above to start mirroring.
-        </div>
-      ) : (
-        <div className="flex flex-col gap-3">
-          {sources.map((entry) => {
-            const { source, delta } = entry;
-            const isBusy = syncingAll || busySourceIds.has(source.id);
-            const hasWatchedChanges = delta?.hasChanges === true;
-            const isExpanded = expandedDiffId === source.id;
-
-            return (
-              <div key={source.id} className="rounded-lg border bg-card p-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold">{source.name}</span>
-                      <Badge variant="outline" size="sm">
-                        {source.id}
-                      </Badge>
-                      {delta?.error ? (
-                        <Badge variant="error" size="sm">
-                          Sync error
-                        </Badge>
-                      ) : hasWatchedChanges ? (
-                        <Badge variant="warning" size="sm">
-                          {delta.changedFiles.length} watched changes
-                        </Badge>
-                      ) : entry.pinnedSha ? (
-                        <Badge variant="success" size="sm">
-                          Up to date
-                        </Badge>
+        ) : (
+          <div className="divide-y overflow-hidden rounded-xl border bg-card">
+            {sortedCategoryNames.map((catName) => {
+              const items = groupedByCategory.get(catName) ?? [];
+              const collapsed = collapsedCategories.has(catName);
+              return (
+                <div key={catName} className="divide-y divide-border/60">
+                  <button
+                    type="button"
+                    onClick={() => toggleCategory(catName)}
+                    className="flex w-full items-center justify-between gap-2 bg-muted/20 px-3.5 py-2 text-left transition-colors hover:bg-muted/40"
+                  >
+                    <span className="flex items-center gap-2 text-xs font-medium">
+                      {collapsed ? (
+                        <ChevronRightIcon className="size-3.5 text-muted-foreground" />
                       ) : (
-                        <Badge variant="secondary" size="sm">
-                          Unpinned
-                        </Badge>
+                        <ChevronDownIcon className="size-3.5 text-muted-foreground" />
                       )}
-                    </div>
-                    <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
-                      {source.url}
-                      {source.ref ? ` (${source.ref})` : ""}
-                    </p>
-                    <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                      <span className="inline-flex items-center gap-1">
-                        <GitBranchIcon className="size-3" />
-                        HEAD: {entry.headSha ? entry.headSha.slice(0, 10) : "not synced"}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <PinIcon className="size-3" />
-                        Pinned: {entry.pinnedSha ? entry.pinnedSha.slice(0, 10) : "none"}
-                      </span>
-                      <span>
-                        Watch:{" "}
-                        {source.watchedPaths.length > 0 ? source.watchedPaths.join(", ") : "(all)"}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={isBusy}
-                      onClick={() => {
-                        void handleSyncOne(source.id);
-                      }}
-                    >
-                      <RefreshCwIcon className="size-3.5" />
-                      Sync
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={isBusy || !entry.headSha || entry.headSha === entry.pinnedSha}
-                      onClick={() => {
-                        void handlePinOne(source.id);
-                      }}
-                    >
-                      <PinIcon className="size-3.5" />
-                      Pin
-                    </Button>
-                    {hasWatchedChanges ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setExpandedDiffId(isExpanded ? null : source.id)}
-                      >
-                        {isExpanded ? "Hide Diff" : "View Diff"}
-                      </Button>
-                    ) : null}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={isBusy}
-                      aria-label={`Edit ${source.name}`}
-                      onClick={() => startEditSource(source)}
-                    >
-                      <PencilIcon className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={isBusy}
-                      aria-label={`Remove ${source.name}`}
-                      onClick={() => {
-                        void handleDeleteOne(source.id);
-                      }}
-                    >
-                      <Trash2Icon className="size-3.5" />
-                    </Button>
-                  </div>
+                      {collapsed ? (
+                        <FolderIcon className="size-3.5 text-muted-foreground" />
+                      ) : (
+                        <FolderOpenIcon className="size-3.5 text-muted-foreground" />
+                      )}
+                      <span className="font-mono">{catName}/</span>
+                    </span>
+                    <Badge variant="secondary" size="sm">
+                      {items.length}
+                    </Badge>
+                  </button>
+                  {!collapsed ? items.map((entry) => renderRepoRow(entry, true)) : null}
                 </div>
+              );
+            })}
 
-                {delta?.error ? (
-                  <div className="mt-3 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive-foreground">
-                    Sync error: {delta.error}
-                  </div>
-                ) : null}
-
-                {isExpanded && delta && delta.hasChanges ? (
-                  <div className="mt-3 flex flex-col gap-2 border-t pt-3">
-                    <div className="flex flex-wrap gap-1.5">
-                      {delta.changedFiles.map((file) => (
-                        <Badge key={`${file.status}:${file.path}`} variant="outline" size="sm">
-                          {file.status} {file.path}
-                        </Badge>
-                      ))}
-                    </div>
-                    <pre className="max-h-80 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
-                      {delta.diff || "(No textual diff available)"}
-                    </pre>
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      )}
+            {rootSources.map((entry) => renderRepoRow(entry, false))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

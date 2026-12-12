@@ -1,21 +1,26 @@
 /* oxlint-disable t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs */
 import type { EnvironmentId } from "@t3tools/contracts";
-import { BookMarkedIcon, RefreshCwIcon, ShieldAlertIcon } from "lucide-react";
+import { MessageSquarePlusIcon, RefreshCwIcon, ShieldAlertIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { isElectron } from "~/env";
+import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { SidebarInset } from "../../components/ui/sidebar";
+import { Toggle, ToggleGroup } from "../../components/ui/toggle-group";
 import { useEnvironments } from "../../state/environments";
 import { AgentsPanel } from "../agents/AgentsPanel";
 import { fetchPersonalAgents } from "../agents/api";
 import type { AgentsSnapshot } from "../agents/types";
-import { fetchCuratedGitStatus, fetchMaintainerConfig, fetchSkillsLibrary } from "./api";
-import { MaintainerPanel } from "./MaintainerPanel";
+import { fetchGlobalPrompt, fetchSkillsLibrary } from "./api";
+import { GlobalPromptPanel } from "./GlobalPromptPanel";
 import { SkillSetsPanel } from "./SkillSetsPanel";
 import { SourcesPanel } from "./SourcesPanel";
-import type { CuratedGitStatus, LibrarySnapshot, MaintainerConfig } from "./types";
+import type { GlobalPromptSnapshot, LibrarySnapshot } from "./types";
+import { useOpenMaintainer } from "./useOpenMaintainer";
 
-type SkillsTab = "agents" | "sources" | "sets" | "maintainer";
+type SkillsTab = "agents" | "sets" | "sources" | "global";
 
 export function SkillsPage() {
   const { environments } = useEnvironments();
@@ -24,8 +29,7 @@ export function SkillsPage() {
   const [loadedEnvironmentId, setLoadedEnvironmentId] = useState<EnvironmentId | null>(null);
   const [library, setLibrary] = useState<LibrarySnapshot | null>(null);
   const [agentsSnapshot, setAgentsSnapshot] = useState<AgentsSnapshot | null>(null);
-  const [gitStatus, setGitStatus] = useState<CuratedGitStatus | null>(null);
-  const [maintainerConfig, setMaintainerConfig] = useState<MaintainerConfig | null>(null);
+  const [globalPrompt, setGlobalPrompt] = useState<GlobalPromptSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const refreshSeqRef = useRef(0);
@@ -35,23 +39,23 @@ export function SkillsPage() {
       ? selectedEnvironmentId
       : (environments[0]?.environmentId ?? null);
 
+  const { opening: openingMaintainer, openMaintainer } = useOpenMaintainer(effectiveEnvironmentId);
+
   const isCurrentEnvironmentLoaded = loadedEnvironmentId === effectiveEnvironmentId;
   const activeLibrary = isCurrentEnvironmentLoaded ? library : null;
   const activeAgentsSnapshot = isCurrentEnvironmentLoaded ? agentsSnapshot : null;
-  const activeGitStatus = isCurrentEnvironmentLoaded ? gitStatus : null;
-  const activeMaintainerConfig = isCurrentEnvironmentLoaded ? maintainerConfig : null;
+  const activeGlobalPrompt = isCurrentEnvironmentLoaded ? globalPrompt : null;
   const activeErrorMessage = isCurrentEnvironmentLoaded ? errorMessage : null;
 
   const applyLoadedResults = (
     results: readonly [
       PromiseSettledResult<LibrarySnapshot>,
       PromiseSettledResult<AgentsSnapshot>,
-      PromiseSettledResult<CuratedGitStatus>,
-      PromiseSettledResult<MaintainerConfig>,
+      PromiseSettledResult<GlobalPromptSnapshot>,
     ],
   ) => {
     const errors: string[] = [];
-    const [libRes, agentsRes, gitRes, maintRes] = results;
+    const [libRes, agentsRes, promptRes] = results;
     if (libRes.status === "fulfilled") {
       setLibrary(libRes.value);
     } else {
@@ -64,16 +68,11 @@ export function SkillsPage() {
         agentsRes.reason instanceof Error ? agentsRes.reason.message : String(agentsRes.reason),
       );
     }
-    if (gitRes.status === "fulfilled") {
-      setGitStatus(gitRes.value);
-    } else {
-      errors.push(gitRes.reason instanceof Error ? gitRes.reason.message : String(gitRes.reason));
-    }
-    if (maintRes.status === "fulfilled") {
-      setMaintainerConfig(maintRes.value);
+    if (promptRes.status === "fulfilled") {
+      setGlobalPrompt(promptRes.value);
     } else {
       errors.push(
-        maintRes.reason instanceof Error ? maintRes.reason.message : String(maintRes.reason),
+        promptRes.reason instanceof Error ? promptRes.reason.message : String(promptRes.reason),
       );
     }
 
@@ -88,26 +87,24 @@ export function SkillsPage() {
     const results = await Promise.allSettled([
       fetchSkillsLibrary(effectiveEnvironmentId),
       fetchPersonalAgents(effectiveEnvironmentId),
-      fetchCuratedGitStatus(effectiveEnvironmentId),
-      fetchMaintainerConfig(effectiveEnvironmentId),
+      fetchGlobalPrompt(effectiveEnvironmentId),
     ]);
     if (seq !== refreshSeqRef.current) return;
     applyLoadedResults(results);
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads personal skills and agents snapshots when target environment changes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads personal skills, agents, and global prompt snapshots when target environment changes
   useEffect(() => {
     const controller = new AbortController();
     const seq = ++refreshSeqRef.current;
     void Promise.allSettled([
       fetchSkillsLibrary(effectiveEnvironmentId, controller.signal),
       fetchPersonalAgents(effectiveEnvironmentId, controller.signal),
-      fetchCuratedGitStatus(effectiveEnvironmentId, controller.signal),
-      fetchMaintainerConfig(effectiveEnvironmentId, controller.signal),
+      fetchGlobalPrompt(effectiveEnvironmentId, controller.signal),
     ]).then((results) => {
       if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
       const errors: string[] = [];
-      const [libRes, agentsRes, gitRes, maintRes] = results;
+      const [libRes, agentsRes, promptRes] = results;
       if (libRes.status === "fulfilled") {
         setLibrary(libRes.value);
       } else {
@@ -122,18 +119,12 @@ export function SkillsPage() {
           agentsRes.reason instanceof Error ? agentsRes.reason.message : String(agentsRes.reason),
         );
       }
-      if (gitRes.status === "fulfilled") {
-        setGitStatus(gitRes.value);
+      if (promptRes.status === "fulfilled") {
+        setGlobalPrompt(promptRes.value);
       } else {
-        setGitStatus(null);
-        errors.push(gitRes.reason instanceof Error ? gitRes.reason.message : String(gitRes.reason));
-      }
-      if (maintRes.status === "fulfilled") {
-        setMaintainerConfig(maintRes.value);
-      } else {
-        setMaintainerConfig(null);
+        setGlobalPrompt(null);
         errors.push(
-          maintRes.reason instanceof Error ? maintRes.reason.message : String(maintRes.reason),
+          promptRes.reason instanceof Error ? promptRes.reason.message : String(promptRes.reason),
         );
       }
       setLoadedEnvironmentId(effectiveEnvironmentId);
@@ -145,35 +136,29 @@ export function SkillsPage() {
     };
   }, [effectiveEnvironmentId]);
 
-  const watchedDeltaCount = (activeLibrary?.sources ?? []).filter(
-    (entry) => entry.delta?.hasChanges === true,
-  ).length;
+  const handleOpenMaintainer = () => {
+    setErrorMessage(null);
+    void openMaintainer().catch((error) => {
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+    });
+  };
+
   const issues = activeLibrary?.issues ?? [];
   const agentIssues = activeAgentsSnapshot?.issues ?? [];
+  const agentsCount = activeAgentsSnapshot?.agents.length ?? 0;
+  const setsCount = activeLibrary?.skillSets.length ?? 0;
+  const sourcesCount = activeLibrary?.sources.length ?? 0;
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-6 py-4">
-        <div className="flex items-center gap-3">
-          <BookMarkedIcon className="size-5 text-muted-foreground" />
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-semibold">Agents &amp; Skills</h1>
-              {activeGitStatus?.dirty ? (
-                <Badge variant="warning" size="sm">
-                  Uncommitted edits
-                </Badge>
-              ) : null}
-            </div>
-            <p className="font-mono text-xs text-muted-foreground">
-              {activeLibrary?.skillsDir ?? "~/.unify/skills"}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+    <SidebarInset className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+      <WorkspacePageHeader
+        electron={isElectron}
+        className="justify-between border-b border-border/60"
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <h1 className="truncate text-sm font-semibold">Agents &amp; Skills</h1>
           {environments.length > 1 ? (
-            <div className="flex items-center gap-1 border-r pr-2">
+            <div className="flex items-center gap-1 border-l pl-3">
               {environments.map((env) => (
                 <Button
                   key={env.environmentId}
@@ -189,69 +174,79 @@ export function SkillsPage() {
               ))}
             </div>
           ) : null}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <ToggleGroup
+            variant="segmented"
+            value={[activeTab]}
+            onValueChange={(values) => {
+              const next = values[0];
+              if (next === "agents" || next === "sets" || next === "sources" || next === "global") {
+                setActiveTab(next);
+              }
+            }}
+          >
+            <Toggle value="agents">
+              Agents
+              {agentsCount > 0 ? (
+                <span className="text-xs text-muted-foreground">{agentsCount}</span>
+              ) : null}
+              {agentIssues.length > 0 ? (
+                <Badge variant="warning" size="sm">
+                  {agentIssues.length}
+                </Badge>
+              ) : null}
+            </Toggle>
+            <Toggle value="sets">
+              Skill Sets
+              {setsCount > 0 ? (
+                <span className="text-xs text-muted-foreground">{setsCount}</span>
+              ) : null}
+            </Toggle>
+            <Toggle value="sources">
+              Sources
+              {sourcesCount > 0 ? (
+                <span className="text-xs text-muted-foreground">{sourcesCount}</span>
+              ) : null}
+            </Toggle>
+            <Toggle value="global">Global Prompt</Toggle>
+          </ToggleGroup>
 
           <Button
-            size="sm"
-            variant={activeTab === "agents" ? "default" : "outline"}
-            onClick={() => setActiveTab("agents")}
-          >
-            Agents ({activeAgentsSnapshot?.agents.length ?? 0})
-            {agentIssues.length > 0 ? (
-              <Badge variant="warning" size="sm">
-                {agentIssues.length}
-              </Badge>
-            ) : null}
-          </Button>
-          <Button
-            size="sm"
-            variant={activeTab === "sources" ? "default" : "outline"}
-            onClick={() => setActiveTab("sources")}
-          >
-            Sources
-            {watchedDeltaCount > 0 ? (
-              <Badge variant="warning" size="sm">
-                {watchedDeltaCount}
-              </Badge>
-            ) : null}
-          </Button>
-          <Button
-            size="sm"
-            variant={activeTab === "sets" ? "default" : "outline"}
-            onClick={() => setActiveTab("sets")}
-          >
-            Skill Sets ({activeLibrary?.skillSets.length ?? 0})
-          </Button>
-          <Button
-            size="sm"
-            variant={activeTab === "maintainer" ? "default" : "outline"}
-            onClick={() => setActiveTab("maintainer")}
-          >
-            Skill Maintainer
-          </Button>
-          <Button
-            size="sm"
+            size="xs"
             variant="ghost"
+            aria-label="Refresh library"
             disabled={loading}
             onClick={() => {
               void refreshAll();
             }}
           >
             <RefreshCwIcon className="size-3.5" />
-            Refresh
+          </Button>
+
+          <Button
+            size="xs"
+            variant="default"
+            disabled={openingMaintainer || effectiveEnvironmentId === null}
+            onClick={handleOpenMaintainer}
+          >
+            <MessageSquarePlusIcon className="size-3.5" />
+            {openingMaintainer ? "Opening..." : "Maintainer"}
           </Button>
         </div>
-      </header>
+      </WorkspacePageHeader>
 
-      <main className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both px-6 py-5">
-        <div className="mx-auto flex max-w-6xl flex-col gap-4">
+      <main className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both px-6 py-6">
+        <div className="mx-auto flex max-w-5xl flex-col gap-5">
           {activeErrorMessage ? (
-            <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive-foreground">
+            <div className="rounded-xl border border-destructive/40 bg-destructive/5 px-3.5 py-2.5 text-xs text-destructive-foreground">
               {activeErrorMessage}
             </div>
           ) : null}
 
-          {issues.length > 0 && activeTab !== "agents" ? (
-            <div className="rounded-lg border border-warning/40 bg-warning/5 p-3">
+          {issues.length > 0 && activeTab !== "agents" && activeTab !== "global" ? (
+            <div className="rounded-xl border border-warning/40 bg-warning/5 p-3">
               <div className="mb-1.5 flex items-center gap-2 text-xs font-semibold text-warning-foreground">
                 <ShieldAlertIcon className="size-4" />
                 Library Validation Warnings ({issues.length})
@@ -276,34 +271,47 @@ export function SkillsPage() {
               skillSets={activeLibrary?.skillSets ?? []}
               onRefresh={refreshAll}
               onError={setErrorMessage}
+              onOpenMaintainer={handleOpenMaintainer}
+              openingMaintainer={openingMaintainer}
+            />
+          ) : null}
+
+          {activeTab === "sets" ? (
+            <SkillSetsPanel
+              skillsDir={activeLibrary?.skillsDir ?? "~/.unify/skills"}
+              skillSets={activeLibrary?.skillSets ?? []}
+              onOpenMaintainer={handleOpenMaintainer}
+              openingMaintainer={openingMaintainer}
             />
           ) : null}
 
           {activeTab === "sources" ? (
             <SourcesPanel
               environmentId={effectiveEnvironmentId}
+              skillsDir={activeLibrary?.skillsDir ?? "~/.unify/skills"}
               sources={activeLibrary?.sources ?? []}
+              categories={activeLibrary?.categories ?? []}
               onRefresh={refreshAll}
               onError={setErrorMessage}
+              onOpenMaintainer={handleOpenMaintainer}
+              openingMaintainer={openingMaintainer}
             />
           ) : null}
 
-          {activeTab === "sets" ? (
-            <SkillSetsPanel skillSets={activeLibrary?.skillSets ?? []} />
-          ) : null}
-
-          {/* Keep MaintainerPanel mounted across tab switches so in-flight runs and output persist. */}
-          <div className={activeTab === "maintainer" ? "" : "hidden"}>
-            <MaintainerPanel
+          {activeTab === "global" ? (
+            <GlobalPromptPanel
+              key={`${effectiveEnvironmentId ?? "primary"}:${activeGlobalPrompt?.filePath ?? "global"}:${activeGlobalPrompt?.content ?? ""}`}
               environmentId={effectiveEnvironmentId}
-              config={activeMaintainerConfig}
-              gitStatus={activeGitStatus}
-              onRefresh={refreshAll}
+              filePath={activeGlobalPrompt?.filePath ?? "~/.unify/global.md"}
+              savedContent={activeGlobalPrompt?.content ?? ""}
+              onSaved={(content, filePath) => {
+                setGlobalPrompt({ content, filePath });
+              }}
               onError={setErrorMessage}
             />
-          </div>
+          ) : null}
         </div>
       </main>
-    </div>
+    </SidebarInset>
   );
 }

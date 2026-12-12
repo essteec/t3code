@@ -9,15 +9,11 @@ import { environmentSession } from "../state/session";
 import { readPersonalResponse } from "./response";
 import type {
   AgentsSnapshot,
-  CuratedGitStatus,
+  GlobalPromptSnapshot,
   LibrarySnapshot,
-  MaintainerConfig,
-  MaintainerRunResult,
   PersonalAgent,
-  PersonalMaintainerCli,
   SavePersonalAgentInput,
   SkillSource,
-  SourceSyncDelta,
   ThreadSkillSelection,
   ThreadSkillsResponse,
 } from "./types";
@@ -94,31 +90,29 @@ export const deletePersonalAgent = (id: EnvironmentId, agentId: string) =>
   });
 export const fetchSkillsLibrary = (id: EnvironmentId, signal?: AbortSignal) =>
   personalFetch<LibrarySnapshot>(id, "/api/skills/library", { signal });
-export const saveSkillSource = (
+export const addSkillSource = (
   id: EnvironmentId,
   body: {
-    readonly id?: string;
-    readonly name: string;
     readonly url: string;
-    readonly ref: string | null;
-    readonly watchedPaths: ReadonlyArray<string>;
+    readonly category?: string | null;
   },
-) => personalFetch<{ source: SkillSource }>(id, "/api/skills/sources", { method: "POST", body });
+) =>
+  personalFetch<{ source: SkillSource; headSha: string }>(id, "/api/skills/sources", {
+    method: "POST",
+    body,
+  });
 export const deleteSkillSource = (id: EnvironmentId, sourceId: string) =>
   personalFetch<{ removed: boolean }>(
     id,
     `/api/skills/sources/${encodeURIComponent(sourceId)}/delete`,
     { method: "POST", body: {} },
   );
-export const syncSkillSources = (id: EnvironmentId, sourceId?: string) =>
-  personalFetch<{ deltas: ReadonlyArray<SourceSyncDelta> }>(id, "/api/skills/sync", {
+export const fetchGlobalPrompt = (id: EnvironmentId, signal?: AbortSignal) =>
+  personalFetch<GlobalPromptSnapshot>(id, "/api/skills/global-prompt", { signal });
+export const saveGlobalPrompt = (id: EnvironmentId, content: string) =>
+  personalFetch<GlobalPromptSnapshot>(id, "/api/skills/global-prompt", {
     method: "POST",
-    body: sourceId ? { sourceId } : {},
-  });
-export const pinSkillSource = (id: EnvironmentId, sourceId: string, sha?: string) =>
-  personalFetch<{ sourceId: string; sha: string; pinnedAt: string }>(id, "/api/skills/pin", {
-    method: "POST",
-    body: sha ? { sourceId, sha } : { sourceId },
+    body: { content },
   });
 export const fetchThreadSkills = (id: EnvironmentId, threadId: string, signal?: AbortSignal) =>
   personalFetch<ThreadSkillsResponse>(id, `/api/skills/threads/${encodeURIComponent(threadId)}`, {
@@ -134,22 +128,3 @@ export const updateThreadSkillsSelection = (
     `/api/skills/threads/${encodeURIComponent(threadId)}/selection`,
     { method: "POST", body: selection },
   );
-export const fetchMaintainerConfig = (id: EnvironmentId, signal?: AbortSignal) =>
-  personalFetch<MaintainerConfig>(id, "/api/skills/maintainer/config", { signal });
-export const runSkillMaintainer = (
-  id: EnvironmentId,
-  body: {
-    readonly cli: PersonalMaintainerCli;
-    readonly model?: string | null;
-    readonly prompt: string;
-  },
-) => personalFetch<MaintainerRunResult>(id, "/api/skills/maintainer/run", { method: "POST", body });
-export const fetchCuratedGitStatus = (id: EnvironmentId, signal?: AbortSignal) =>
-  personalFetch<CuratedGitStatus>(id, "/api/skills/git/status", { signal });
-export const commitCuratedDiff = (id: EnvironmentId, message: string) =>
-  personalFetch<{ sha: string; summary: string }>(id, "/api/skills/git/commit", {
-    method: "POST",
-    body: { message },
-  });
-export const revertCuratedDiff = (id: EnvironmentId) =>
-  personalFetch<{ reverted: boolean }>(id, "/api/skills/git/revert", { method: "POST", body: {} });

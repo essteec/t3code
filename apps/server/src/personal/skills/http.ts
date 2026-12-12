@@ -6,27 +6,14 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as ServerConfig from "../../config.ts";
 import { authenticateRawRouteWithScope } from "../../http.ts";
-import { isRecord, resolveSkillsDir } from "./config.ts";
-import { commitCuratedChanges, getCuratedGitStatus, revertCuratedChanges } from "./git.ts";
-import {
-  loadLibrarySnapshot,
-  pinSourceById,
-  removeSource,
-  syncAllSources,
-  syncSourceById,
-  upsertSource,
-} from "./library.ts";
-import {
-  LOCKED_MAINTAINER_INSTRUCTIONS,
-  MAINTAINER_CLI_DESCRIPTORS,
-  isSupportedMaintainerCli,
-  runLockedMaintainer,
-} from "./maintainer.ts";
+import { isRecord, resolveSkillsDir, resolveUnifyHomeDir } from "./config.ts";
+import { addSource, loadLibrarySnapshot, removeSource } from "./library.ts";
 import {
   getThreadSelection,
   listEffectiveOverlaySnapshots,
   setThreadSelection,
 } from "./stateStore.ts";
+import { ensureUnifyWorkspace, readGlobalPrompt, writeGlobalPrompt } from "./workspace.ts";
 
 const NO_STORE_HEADERS = { "cache-control": "no-store" } as const;
 
@@ -93,7 +80,7 @@ const libraryRoute = HttpRouter.add(
     yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
     return yield* runAsync(async () => {
       const skillsDir = await resolveSkillsDir();
-      return loadLibrarySnapshot(skillsDir);
+      return loadLibrarySnapshot(skillsDir, resolveUnifyHomeDir());
     }).pipe(
       Effect.map((snapshot) => jsonResponse(snapshot)),
       Effect.catch((error) => Effect.succeed(errorResponse(error, 500))),
@@ -101,7 +88,7 @@ const libraryRoute = HttpRouter.add(
   }),
 );
 
-const upsertSourceRoute = HttpRouter.add(
+const addSourceRoute = HttpRouter.add(
   "POST",
   "/api/skills/sources",
   Effect.gen(function* () {
@@ -110,20 +97,14 @@ const upsertSourceRoute = HttpRouter.add(
     if (body === null) {
       return errorResponse("Invalid JSON body.", 400);
     }
-    const watchedPaths = Array.isArray(body.watchedPaths)
-      ? body.watchedPaths.filter((item): item is string => typeof item === "string")
-      : [];
     return yield* runAsync(async () => {
       const skillsDir = await resolveSkillsDir();
-      const source = await upsertSource(skillsDir, {
-        ...(typeof body.id === "string" ? { id: body.id } : {}),
-        name: typeof body.name === "string" ? body.name : "",
+      const result = await addSource(skillsDir, {
         url: typeof body.url === "string" ? body.url : "",
-        ref: typeof body.ref === "string" ? body.ref : null,
-        watchedPaths,
+        category: typeof body.category === "string" ? body.category : null,
         allowLocalPaths: false,
       });
-      return { source };
+      return result;
     }).pipe(
       Effect.map((result) => jsonResponse(result)),
       Effect.catch((error) => Effect.succeed(errorResponse(error, 400))),
@@ -153,153 +134,41 @@ const deleteSourceRoute = HttpRouter.add(
   }),
 );
 
-const syncRoute = HttpRouter.add(
-  "POST",
-  "/api/skills/sync",
-  Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
-    const body = yield* readJsonBody;
-    const sourceId =
-      body !== null && typeof body.sourceId === "string" && body.sourceId.trim().length > 0
-        ? body.sourceId.trim()
-        : null;
-
-    return yield* runAsync(async () => {
-      const skillsDir = await resolveSkillsDir();
-      const deltas = sourceId
-        ? [await syncSourceById(skillsDir, sourceId, { allowLocalPaths: false })]
-        : await syncAllSources(skillsDir, { allowLocalPaths: false });
-      return { deltas };
-    }).pipe(
-      Effect.map((result) => jsonResponse(result)),
-      Effect.catch((error) => Effect.succeed(errorResponse(error, 400))),
-    );
-  }),
-);
-
-const pinRoute = HttpRouter.add(
-  "POST",
-  "/api/skills/pin",
-  Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
-    const body = yield* readJsonBody;
-    if (body === null || typeof body.sourceId !== "string" || body.sourceId.trim().length === 0) {
-      return errorResponse("sourceId is required.", 400);
-    }
-    const sourceId = body.sourceId.trim();
-    const sha = typeof body.sha === "string" ? body.sha : undefined;
-    return yield* runAsync(async () => {
-      const skillsDir = await resolveSkillsDir();
-      return pinSourceById(skillsDir, sourceId, sha);
-    }).pipe(
-      Effect.map((result) => jsonResponse(result)),
-      Effect.catch((error) => Effect.succeed(errorResponse(error, 400))),
-    );
-  }),
-);
-
-const gitStatusRoute = HttpRouter.add(
+const getGlobalPromptRoute = HttpRouter.add(
   "GET",
-  "/api/skills/git/status",
+  "/api/skills/global-prompt",
   Effect.gen(function* () {
     yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
-    return yield* runAsync(async () => {
-      const skillsDir = await resolveSkillsDir();
-      return getCuratedGitStatus(skillsDir);
-    }).pipe(
+    return yield* runAsync(() => readGlobalPrompt()).pipe(
       Effect.map((result) => jsonResponse(result)),
       Effect.catch((error) => Effect.succeed(errorResponse(error, 500))),
     );
   }),
 );
 
-const gitCommitRoute = HttpRouter.add(
+const setGlobalPromptRoute = HttpRouter.add(
   "POST",
-  "/api/skills/git/commit",
+  "/api/skills/global-prompt",
   Effect.gen(function* () {
     yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
     const body = yield* readJsonBody;
-    if (body === null || typeof body.message !== "string") {
-      return errorResponse("Commit message is required.", 400);
+    if (body === null || typeof body.content !== "string") {
+      return errorResponse("Global prompt content must be a string.", 400);
     }
-    const message = body.message;
-    return yield* runAsync(async () => {
-      const skillsDir = await resolveSkillsDir();
-      return commitCuratedChanges(skillsDir, message);
-    }).pipe(
+    const content = body.content;
+    return yield* runAsync(() => writeGlobalPrompt(content)).pipe(
       Effect.map((result) => jsonResponse(result)),
       Effect.catch((error) => Effect.succeed(errorResponse(error, 400))),
     );
   }),
 );
 
-const gitRevertRoute = HttpRouter.add(
+const ensureMaintainerWorkspaceRoute = HttpRouter.add(
   "POST",
-  "/api/skills/git/revert",
+  "/api/skills/maintainer/workspace",
   Effect.gen(function* () {
     yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
-    return yield* runAsync(async () => {
-      const skillsDir = await resolveSkillsDir();
-      await revertCuratedChanges(skillsDir);
-      return { reverted: true };
-    }).pipe(
-      Effect.map((result) => jsonResponse(result)),
-      Effect.catch((error) => Effect.succeed(errorResponse(error, 400))),
-    );
-  }),
-);
-
-const maintainerConfigRoute = HttpRouter.add(
-  "GET",
-  "/api/skills/maintainer/config",
-  Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
-    return yield* runAsync(async () => {
-      const skillsDir = await resolveSkillsDir();
-      return {
-        skillsDir,
-        locked: true,
-        instructions: LOCKED_MAINTAINER_INSTRUCTIONS,
-        clis: MAINTAINER_CLI_DESCRIPTORS,
-      };
-    }).pipe(
-      Effect.map((result) => jsonResponse(result)),
-      Effect.catch((error) => Effect.succeed(errorResponse(error, 500))),
-    );
-  }),
-);
-
-const maintainerRunRoute = HttpRouter.add(
-  "POST",
-  "/api/skills/maintainer/run",
-  Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
-    const body = yield* readJsonBody;
-    if (body === null) {
-      return errorResponse("Invalid JSON body.", 400);
-    }
-    // Enforce locked Maintainer contract: callers cannot override instructions, scope, or skills.
-    if ("instructions" in body || "cwd" in body || "skillsDir" in body || "skillSets" in body) {
-      return errorResponse(
-        "Skill Maintainer scope, instructions, and skill configuration are locked and cannot be overridden.",
-        403,
-      );
-    }
-    if (!isSupportedMaintainerCli(body.cli)) {
-      return errorResponse("Unsupported CLI selected for Skill Maintainer.", 400);
-    }
-    if (typeof body.prompt !== "string" || body.prompt.trim().length === 0) {
-      return errorResponse("Maintainer prompt is required.", 400);
-    }
-
-    const cli = body.cli;
-    const model = typeof body.model === "string" ? body.model : null;
-    const prompt = body.prompt;
-
-    return yield* runAsync(async (signal) => {
-      const skillsDir = await resolveSkillsDir();
-      return runLockedMaintainer(skillsDir, { cli, model, prompt }, undefined, signal);
-    }).pipe(
+    return yield* runAsync(() => ensureUnifyWorkspace()).pipe(
       Effect.map((result) => jsonResponse(result)),
       Effect.catch((error) => Effect.succeed(errorResponse(error, 500))),
     );
@@ -379,15 +248,11 @@ const setThreadSkillsRoute = HttpRouter.add(
 
 export const layer = Layer.mergeAll(
   libraryRoute,
-  upsertSourceRoute,
+  addSourceRoute,
   deleteSourceRoute,
-  syncRoute,
-  pinRoute,
-  gitStatusRoute,
-  gitCommitRoute,
-  gitRevertRoute,
-  maintainerConfigRoute,
-  maintainerRunRoute,
+  getGlobalPromptRoute,
+  setGlobalPromptRoute,
+  ensureMaintainerWorkspaceRoute,
   getThreadSkillsRoute,
   setThreadSkillsRoute,
 );
