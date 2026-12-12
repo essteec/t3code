@@ -1,6 +1,4 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- standalone Node module for unify workspace scaffolding */
-/* oxlint-disable effecttsgo/global-date -- atomic temp file suffix */
-/* oxlint-disable effecttsgo/global-random -- atomic temp file suffix */
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
@@ -15,29 +13,15 @@ import {
   resolveSourcesHelperScriptPath,
   resolveUnifyHomeDir,
   withKeyLock,
+  writeTextAtomic,
 } from "./config.ts";
 import { ensureSkillsGitRepo, pathExists } from "./git.ts";
 import type { GlobalPromptSnapshot, UnifyWorkspaceInfo } from "./types.ts";
 
 const UNIFY_PROJECT_TITLE = "unify";
 
-const MANAGED_HEADER_VERSION = "st-code-unify-managed:v1";
+const MANAGED_HEADER_VERSION = "st-code-unify-managed:v2";
 const MANAGED_HEADER_PREFIX = "st-code-unify-managed:";
-
-async function writeTextAtomic(filePath: string, content: string, mode?: number): Promise<void> {
-  await NodeFSP.mkdir(NodePath.dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  try {
-    await NodeFSP.writeFile(tempPath, content, "utf8");
-    if (mode !== undefined) {
-      await NodeFSP.chmod(tempPath, mode);
-    }
-    await NodeFSP.rename(tempPath, filePath);
-  } catch (error) {
-    await NodeFSP.rm(tempPath, { force: true }).catch(() => {});
-    throw error;
-  }
-}
 
 async function writeManagedFileIfNeeded(
   filePath: string,
@@ -243,6 +227,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -391,12 +376,50 @@ def ensure_skills_repo(skills_dir: Path) -> None:
             pass
 
 
+def normalize_watched_paths(raw_paths: list) -> list[str]:
+    normalized: list[str] = []
+    for raw_entry in raw_paths:
+        if not isinstance(raw_entry, str):
+            raise SystemExit(f"Invalid watched path (must be string): {raw_entry!r}")
+        trimmed = raw_entry.strip()
+        if not trimmed:
+            continue
+        if "\\x00" in trimmed or trimmed.startswith("-"):
+            raise SystemExit(f"Invalid watched path: {raw_entry!r}")
+        stripped = re.sub(r"^(?:\\./)+", "", trimmed)
+        if not stripped:
+            continue
+        if stripped.startswith("/") or stripped.startswith("\\\\"):
+            raise SystemExit(f"Watched path must be repository-relative: {raw_entry!r}")
+        segments = [part for part in re.split(r"[\\\\/]+", stripped) if part]
+        if not segments or any(part in (".", "..") for part in segments):
+            raise SystemExit(f"Watched path cannot contain '.' or '..' segments: {raw_entry!r}")
+        normalized.append(stripped.replace("\\\\", "/"))
+    return normalized
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f"{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def auto_commit_metadata(skills_dir: Path, message: str) -> None:
     try:
-        git("add", "--", ".gitignore", "sources.json", ".sync-lock.json", cwd=skills_dir)
-        staged = git("diff", "--no-ext-diff", "--cached", "--name-only", cwd=skills_dir, capture=True)
+        meta = (".gitignore", "sources.json", ".sync-lock.json")
+        git("add", "--", *meta, cwd=skills_dir)
+        staged = git("diff", "--no-ext-diff", "--cached", "--name-only", "--", *meta, cwd=skills_dir, capture=True)
         if staged:
-            git("commit", "--no-verify", "-m", message, cwd=skills_dir)
+            git("commit", "--no-verify", "--only", "-m", message, "--", *meta, cwd=skills_dir)
     except Exception:
         pass
 
@@ -405,22 +428,46 @@ def load_sources(skills_dir: Path) -> list[dict]:
     path = skills_dir / "sources.json"
     if not path.exists():
         return []
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as err:
+        raise SystemExit(f"Refusing to proceed with invalid JSON in {path}: {err}")
     if isinstance(raw, dict) and isinstance(raw.get("sources"), list):
         items = raw["sources"]
     elif isinstance(raw, list):
         items = raw
     else:
-        raise SystemExit("sources.json must be a JSON array.")
+        raise SystemExit(f"Refusing to proceed: {path} must be a JSON array.")
     result: list[dict] = []
-    for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get("url"), str):
-            continue
-        url, derived_name, derived_id = parse_repo_url(item["url"])
-        source_id = sanitize_slug(item.get("id") or derived_id) or derived_id
-        name = (item.get("name") or derived_name).strip() or derived_name
-        category = normalize_category(item.get("category"))
-        watched = [p.strip() for p in (item.get("watchedPaths") or []) if isinstance(p, str) and p.strip()]
+    seen_ids: set[str] = set()
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise SystemExit(f"Malformed entry sources[{index}] in {path}: expected object.")
+        raw_url = item.get("url")
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            raise SystemExit(f"Malformed entry sources[{index}] in {path}: missing string 'url'.")
+        url, derived_name, derived_id = parse_repo_url(raw_url)
+        raw_id = item.get("id")
+        if raw_id is not None and not isinstance(raw_id, str):
+            raise SystemExit(f"Malformed entry sources[{index}] in {path}: 'id' must be a string.")
+        source_id = sanitize_slug(raw_id) if isinstance(raw_id, str) and raw_id.strip() else derived_id
+        if not source_id or source_id in seen_ids:
+            raise SystemExit(f"Invalid or duplicate source id {source_id!r} in {path}.")
+        seen_ids.add(source_id)
+        raw_name = item.get("name")
+        if raw_name is not None and not isinstance(raw_name, str):
+            raise SystemExit(f"Malformed entry sources[{index}] in {path}: 'name' must be a string.")
+        name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else derived_name
+        raw_cat = item.get("category")
+        if raw_cat is not None and not isinstance(raw_cat, str):
+            raise SystemExit(f"Malformed entry sources[{index}] in {path}: 'category' must be a string or null.")
+        category = normalize_category(raw_cat)
+        raw_watched = item.get("watchedPaths", [])
+        if raw_watched is None:
+            raw_watched = []
+        if not isinstance(raw_watched, list):
+            raise SystemExit(f"Malformed entry sources[{index}] in {path}: 'watchedPaths' must be a list.")
+        watched = normalize_watched_paths(raw_watched)
         result.append({
             "id": source_id,
             "name": name,
@@ -432,45 +479,71 @@ def load_sources(skills_dir: Path) -> list[dict]:
 
 
 def save_sources(skills_dir: Path, sources: list[dict]) -> None:
-    path = skills_dir / "sources.json"
-    path.write_text(json.dumps(sources, indent=2) + "\\n", encoding="utf-8")
+    write_text_atomic(skills_dir / "sources.json", json.dumps(sources, indent=2) + "\\n")
 
 
 def load_lock(skills_dir: Path) -> dict[str, dict[str, str]]:
     path = skills_dir / ".sync-lock.json"
     if not path.exists():
         return {}
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    if isinstance(raw, dict) and isinstance(raw.get("sources"), dict):
-        raw = raw["sources"]
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as err:
+        raise SystemExit(f"Refusing to proceed with invalid JSON in {path}: {err}")
     if not isinstance(raw, dict):
-        return {}
+        raise SystemExit(f"Refusing to proceed: {path} must be a JSON object.")
+    sources_val = raw.get("sources")
+    is_legacy_wrapper = (
+        isinstance(sources_val, dict)
+        and not isinstance(sources_val.get("reviewed"), str)
+        and not isinstance(sources_val.get("sha"), str)
+        and all(
+            k == "sources" or (k == "version" and isinstance(raw[k], (int, float)) and not isinstance(raw[k], bool))
+            for k in raw
+        )
+    )
+    entries = sources_val if is_legacy_wrapper else raw
     lock: dict[str, dict[str, str]] = {}
-    for key, entry in raw.items():
+    for key, entry in entries.items():
         sha = ""
         if isinstance(entry, str):
             sha = entry.strip()
         elif isinstance(entry, dict):
-            val = entry.get("reviewed") or entry.get("sha") or ""
+            val = entry.get("reviewed") if isinstance(entry.get("reviewed"), str) else entry.get("sha")
             if isinstance(val, str):
                 sha = val.strip()
-        if sha and GIT_SHA_RE.match(sha):
-            lock[key] = {"reviewed": sha}
+        if not sha or not GIT_SHA_RE.match(sha):
+            raise SystemExit(f"Refusing to proceed: malformed lockfile entry for {key!r} in {path}.")
+        lock[key] = {"reviewed": sha}
     return lock
 
 
 def save_lock(skills_dir: Path, lock: dict[str, dict[str, str]]) -> None:
-    path = skills_dir / ".sync-lock.json"
-    path.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
+    write_text_atomic(skills_dir / ".sync-lock.json", json.dumps(lock, indent=2, sort_keys=True) + "\\n")
+
+
+def raw_root_for(skills_dir: Path) -> Path:
+    return (skills_dir / "raw").resolve()
 
 
 def mirror_path_for(skills_dir: Path, source: dict) -> Path:
-    raw_root = (skills_dir / "raw").resolve()
+    raw_root = raw_root_for(skills_dir)
     rel = Path(source["category"]) / source["id"] if source.get("category") else Path(source["id"])
     target = (raw_root / rel).resolve()
     if raw_root not in target.parents:
         raise SystemExit(f"Mirror path escapes raw/: {target}")
     return target
+
+
+def assert_no_category_collision(skills_dir: Path, source_id: str, category: str | None) -> None:
+    raw_root = raw_root_for(skills_dir)
+    if category:
+        if (raw_root / category / ".git").exists():
+            raise SystemExit(f"Category {category!r} collides with existing root repository raw/{category}.")
+    else:
+        root_target = raw_root / source_id
+        if root_target.exists() and not (root_target / ".git").exists():
+            raise SystemExit(f"Repository {source_id!r} collides with existing category folder raw/{source_id}/.")
 
 
 def find_source(sources: list[dict], target: str) -> dict | None:
@@ -496,7 +569,7 @@ def set_lock_sha(lock: dict[str, dict[str, str]], source: dict, sha: str) -> Non
 
 def report_source(skills_dir: Path, source: dict, lock: dict[str, dict[str, str]]) -> None:
     folder = mirror_path_for(skills_dir, source)
-    rel = folder.relative_to(skills_dir / "raw")
+    rel = folder.relative_to(raw_root_for(skills_dir))
     if not (folder / ".git").exists():
         print(f"  ({rel}: not cloned yet)")
         return
@@ -538,17 +611,21 @@ def cmd_add(skills_dir: Path, args: argparse.Namespace) -> None:
     ensure_skills_repo(skills_dir)
     url, name, source_id = parse_repo_url(args.url)
     category = normalize_category(args.category)
-    watched = [p.strip().lstrip("./") for p in (args.watch or []) if p.strip()]
+    watched_input = normalize_watched_paths(args.watch or [])
     sources = load_sources(skills_dir)
     lock = load_lock(skills_dir)
+    assert_no_category_collision(skills_dir, source_id, category)
 
     existing = find_source(sources, source_id)
-    entry = {"id": source_id, "name": name, "url": url, "category": category, "watchedPaths": watched}
+    effective_watched = watched_input if watched_input else (existing["watchedPaths"] if existing else [])
+    entry = {"id": source_id, "name": name, "url": url, "category": category, "watchedPaths": effective_watched}
     dest = mirror_path_for(skills_dir, entry)
 
     if existing:
         old_path = mirror_path_for(skills_dir, existing)
         if old_path != dest and old_path.exists():
+            if dest.exists():
+                raise SystemExit(f"Destination already exists: {dest}")
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(old_path), str(dest))
             if existing.get("category") and old_path.parent.is_dir() and not any(old_path.parent.iterdir()):
@@ -559,8 +636,8 @@ def cmd_add(skills_dir: Path, args: argparse.Namespace) -> None:
 
     if not (dest / ".git").exists():
         dest.parent.mkdir(parents=True, exist_ok=True)
-        print(f"[+] Cloning {name} into skills/raw/{dest.relative_to(skills_dir / 'raw')}...")
-        git("clone", "--filter=blob:none", "--", url, str(dest), cwd=skills_dir / "raw")
+        print(f"[+] Cloning {name} into skills/raw/{dest.relative_to(raw_root_for(skills_dir))}...")
+        git("clone", "--filter=blob:none", "--", url, str(dest), cwd=raw_root_for(skills_dir))
 
     head = git("rev-parse", "HEAD", cwd=dest, capture=True) or ""
     if head and not get_lock_sha(lock, entry):
@@ -602,6 +679,7 @@ def cmd_move(skills_dir: Path, args: argparse.Namespace) -> None:
     if not target:
         raise SystemExit(f"Unknown source: {args.repo}")
     new_cat = None if args.root else normalize_category(args.category)
+    assert_no_category_collision(skills_dir, target["id"], new_cat)
     old_path = mirror_path_for(skills_dir, target)
     updated = {**target, "category": new_cat}
     new_path = mirror_path_for(skills_dir, updated)
@@ -616,7 +694,7 @@ def cmd_move(skills_dir: Path, args: argparse.Namespace) -> None:
     save_sources(skills_dir, sources)
     dest_label = new_cat or "raw root"
     auto_commit_metadata(skills_dir, f"chore(sources): move {target['name']} to {dest_label}")
-    print(f"[✓] Moved {target['name']} -> skills/raw/{new_path.relative_to(skills_dir / 'raw')}")
+    print(f"[✓] Moved {target['name']} -> skills/raw/{new_path.relative_to(raw_root_for(skills_dir))}")
 
 
 def cmd_watch(skills_dir: Path, args: argparse.Namespace) -> None:
@@ -625,7 +703,7 @@ def cmd_watch(skills_dir: Path, args: argparse.Namespace) -> None:
     target = find_source(sources, args.repo)
     if not target:
         raise SystemExit(f"Unknown source: {args.repo}")
-    watched = [p.strip().lstrip("./") for p in args.paths if p.strip()]
+    watched = normalize_watched_paths(args.paths)
     updated = {**target, "watchedPaths": watched}
     sources = [updated if s["id"] == target["id"] else s for s in sources]
     save_sources(skills_dir, sources)
@@ -637,6 +715,7 @@ def cmd_sync(skills_dir: Path, targets: list[str], status_only: bool) -> None:
     ensure_skills_repo(skills_dir)
     sources = load_sources(skills_dir)
     lock = load_lock(skills_dir)
+    lock_updated = False
     selected = sources
     if targets:
         selected = []
@@ -654,8 +733,13 @@ def cmd_sync(skills_dir: Path, targets: list[str], status_only: bool) -> None:
             if not status_only:
                 folder = mirror_path_for(skills_dir, source)
                 if not (folder / ".git").exists():
+                    assert_no_category_collision(skills_dir, source["id"], source.get("category"))
                     folder.parent.mkdir(parents=True, exist_ok=True)
-                    git("clone", "--filter=blob:none", "--", source["url"], str(folder), cwd=skills_dir / "raw")
+                    git("clone", "--filter=blob:none", "--", source["url"], str(folder), cwd=raw_root_for(skills_dir))
+                    head = git("rev-parse", "HEAD", cwd=folder, capture=True) or ""
+                    if head and not get_lock_sha(lock, source):
+                        set_lock_sha(lock, source, head)
+                        lock_updated = True
                 else:
                     git("remote", "set-url", "origin", source["url"], cwd=folder)
                     git("fetch", "--filter=blob:none", "--prune", "origin", "HEAD", cwd=folder)
@@ -666,6 +750,9 @@ def cmd_sync(skills_dir: Path, targets: list[str], status_only: bool) -> None:
             print(f"[!] {source['name']} failed: {err}")
             failed.append(source["name"])
         print()
+    if lock_updated:
+        save_lock(skills_dir, lock)
+        auto_commit_metadata(skills_dir, "chore(sources): pin initial synced commits")
     if failed:
         raise SystemExit(f"Failed: {', '.join(failed)}")
 

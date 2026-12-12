@@ -96,12 +96,28 @@ export async function ensureSkillsGitRepo(skillsDir: string): Promise<void> {
 export async function autoCommitSkillsMetadata(skillsDir: string, message: string): Promise<void> {
   try {
     await ensureSkillsGitRepo(skillsDir);
-    await runGit(skillsDir, ["add", "--", ".gitignore", SOURCES_FILENAME, SYNC_LOCK_FILENAME]);
-    const diff = await runGit(skillsDir, ["diff", "--no-ext-diff", "--cached", "--name-only"]);
+    const metadataFiles = [".gitignore", SOURCES_FILENAME, SYNC_LOCK_FILENAME] as const;
+    await runGit(skillsDir, ["add", "--", ...metadataFiles]);
+    const diff = await runGit(skillsDir, [
+      "diff",
+      "--no-ext-diff",
+      "--cached",
+      "--name-only",
+      "--",
+      ...metadataFiles,
+    ]);
     if (diff.stdout.trim().length === 0) {
       return;
     }
-    await runGit(skillsDir, ["commit", "--no-verify", "-m", message]);
+    await runGit(skillsDir, [
+      "commit",
+      "--no-verify",
+      "--only",
+      "-m",
+      message,
+      "--",
+      ...metadataFiles,
+    ]);
   } catch {
     // Metadata auto-commit is a best-effort safety net and must not block source operations.
   }
@@ -177,6 +193,22 @@ export async function cloneOrSyncSourceMirror(
     id: input.id,
     category: input.category,
   });
+  const normalizedCategory = normalizeAndValidateCategory(input.category);
+  if (normalizedCategory) {
+    const categoryDir = NodePath.resolve(skillsRawDir(skillsDir), normalizedCategory);
+    if (await pathExists(NodePath.join(categoryDir, ".git"))) {
+      throw new Error(
+        `Category "${normalizedCategory}" collides with an existing root repository at raw/${normalizedCategory}.`,
+      );
+    }
+  } else if (
+    (await pathExists(mirrorDir)) &&
+    !(await pathExists(NodePath.join(mirrorDir, ".git")))
+  ) {
+    throw new Error(
+      `Repository folder "${input.id}" collides with an existing category folder at raw/${input.id}/.`,
+    );
+  }
   const exists = await pathExists(NodePath.join(mirrorDir, ".git"));
 
   if (!exists) {

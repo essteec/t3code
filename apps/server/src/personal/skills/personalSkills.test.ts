@@ -157,6 +157,9 @@ describe("personal curated skills engine", () => {
         "anthropics/skills": {
           reviewed: "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
         },
+        sources: {
+          reviewed: "0123456789abcdef0123456789abcdef01234567",
+        },
       }),
       "/tmp/.sync-lock.json",
     );
@@ -164,6 +167,7 @@ describe("personal curated skills engine", () => {
     expect(clonePyLock.lockfile["anthropics/skills"]?.reviewed).toBe(
       "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
     );
+    expect(clonePyLock.lockfile.sources?.reviewed).toBe("0123456789abcdef0123456789abcdef01234567");
   });
 
   it("blocks git option injection, traversal categories/slugs, and symlink escapes", async () => {
@@ -292,10 +296,30 @@ describe("personal curated skills engine", () => {
       await NodeFSP.stat(NodePath.join(skillsDir, "raw", "qa", "sample-skills", ".git")),
     ).toBeTruthy();
 
-    await execFileAsync("python3", [scriptPath, "watch", "sample-skills", "skills"], {
-      cwd: unifyDir,
-      env,
-    });
+    // Dot-prefixed watched paths (e.g. .agents/rules) must keep their leading dot.
+    await execFileAsync(
+      "python3",
+      [scriptPath, "watch", "sample-skills", ".agents/rules", "skills"],
+      {
+        cwd: unifyDir,
+        env,
+      },
+    );
+    const sourcesAfterWatch = JSON.parse(
+      await NodeFSP.readFile(NodePath.join(skillsDir, "sources.json"), "utf8"),
+    ) as Array<{ id: string; watchedPaths: Array<string> }>;
+    expect(sourcesAfterWatch[0]?.watchedPaths).toEqual([".agents/rules", "skills"]);
+
+    // Corrupt .sync-lock.json must fail closed without overwriting.
+    await NodeFSP.writeFile(NodePath.join(skillsDir, ".sync-lock.json"), "[]\n", "utf8");
+    await expect(
+      execFileAsync("python3", [scriptPath, "pin", "sample-skills"], { cwd: unifyDir, env }),
+    ).rejects.toThrow();
+    expect(await NodeFSP.readFile(NodePath.join(skillsDir, ".sync-lock.json"), "utf8")).toBe(
+      "[]\n",
+    );
+    await NodeFSP.writeFile(NodePath.join(skillsDir, ".sync-lock.json"), "{}\n", "utf8");
+    await execFileAsync("python3", [scriptPath, "pin", "sample-skills"], { cwd: unifyDir, env });
 
     await NodeFSP.writeFile(
       NodePath.join(upstreamRepo, "skills", "alpha", "SKILL.md"),
@@ -444,8 +468,44 @@ describe("personal curated skills engine", () => {
         "maintainer",
         "global",
       ]);
+      await maintainerStaged!.recordSnapshot();
+      const persistedMaintainer = await listEffectiveOverlaySnapshots(
+        stateDir,
+        "thread-maintainer",
+      );
+      expect(persistedMaintainer[0]?.instructionLayers.map((l) => l.layer)).toEqual([
+        "maintainer",
+        "global",
+      ]);
     } finally {
       await maintainerStaged!.cleanup();
+    }
+
+    // Symlinked global.md pointing outside unifyDir must be rejected rather than injected.
+    const externalSecretDir = await makeTempDir("t3-secret-global-");
+    const secretFile = NodePath.join(externalSecretDir, "secret.md");
+    await NodeFSP.writeFile(secretFile, "DO_NOT_LEAK_GLOBAL", "utf8");
+    const symlinkGlobalPath = NodePath.join(unifyDir, "global-link.md");
+    await NodeFSP.symlink(secretFile, symlinkGlobalPath);
+    const symlinkStaged = await prepareThreadPersonalOverlay({
+      stateDir,
+      unifyDir,
+      skillsDir,
+      agentsDir,
+      globalPromptPath: symlinkGlobalPath,
+      threadId: "thread-symlink",
+      providerSessionId: "sess-s1",
+      driver: "codex",
+      cwd: workspaceRoot,
+    });
+    expect(symlinkStaged).not.toBeNull();
+    try {
+      expect(symlinkStaged!.overlay.renderedInstructions).not.toContain("DO_NOT_LEAK_GLOBAL");
+      expect(symlinkStaged!.snapshot.warnings.some((warning) => warning.includes("symlinks"))).toBe(
+        true,
+      );
+    } finally {
+      await symlinkStaged!.cleanup();
     }
   });
 });

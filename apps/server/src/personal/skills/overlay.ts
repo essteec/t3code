@@ -11,6 +11,7 @@ import type { PersonalSkillOverlay } from "@t3tools/provider-core/server/Provide
 import { getAgentById } from "../agents/store.ts";
 import type { PersonalAgent } from "../agents/types.ts";
 import {
+  isRealPathInsideDir,
   resolveAgentsDir,
   resolveGlobalPromptPath,
   resolveSkillsDir,
@@ -132,6 +133,31 @@ async function readOptionalMarkdown(filePath: string): Promise<string | null> {
   }
 }
 
+async function readContainedGlobalPrompt(
+  filePath: string,
+): Promise<
+  | { readonly ok: true; readonly content: string | null }
+  | { readonly ok: false; readonly reason: "symlink" | "escape" }
+> {
+  let stat: Awaited<ReturnType<typeof NodeFSP.lstat>>;
+  try {
+    stat = await NodeFSP.lstat(filePath);
+  } catch {
+    return { ok: true, content: null };
+  }
+  if (stat.isSymbolicLink()) {
+    return { ok: false, reason: "symlink" };
+  }
+  if (!stat.isFile()) {
+    return { ok: true, content: null };
+  }
+  if (!(await isRealPathInsideDir(NodePath.dirname(filePath), filePath))) {
+    return { ok: false, reason: "escape" };
+  }
+  const content = await readOptionalMarkdown(filePath);
+  return { ok: true, content };
+}
+
 async function canonicalPath(filePath: string): Promise<string> {
   try {
     return await NodeFSP.realpath(filePath);
@@ -182,16 +208,20 @@ async function composeLayeredInstructions(input: {
     });
   }
 
-  const globalInstructions = await readOptionalMarkdown(input.globalPromptPath);
-  if (globalInstructions !== null) {
+  const globalRead = await readContainedGlobalPrompt(input.globalPromptPath);
+  if (!globalRead.ok) {
+    warnings.push(
+      `Skipped global prompt (${input.globalPromptPath}) because symlinks or paths escaping its directory are not allowed.`,
+    );
+  } else if (globalRead.content !== null) {
     sections.push(
-      `<!-- Layer 1: Global Prompt (${input.globalPromptPath}) -->\n${globalInstructions}`,
+      `<!-- Layer 1: Global Prompt (${input.globalPromptPath}) -->\n${globalRead.content}`,
     );
     layers.push({
       layer: "global",
       label: "Global Prompt",
       sourcePath: input.globalPromptPath,
-      length: globalInstructions.length,
+      length: globalRead.content.length,
     });
   }
 

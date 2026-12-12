@@ -1,4 +1,6 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- standalone Node module for personal skills config */
+/* oxlint-disable effecttsgo/global-date -- atomic temp file suffix */
+/* oxlint-disable effecttsgo/global-random -- atomic temp file suffix */
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -324,6 +326,29 @@ export async function isRealPathSameOrInsideDir(
   } catch {
     return false;
   }
+}
+
+export async function writeTextAtomic(
+  filePath: string,
+  content: string,
+  mode?: number,
+): Promise<void> {
+  await NodeFSP.mkdir(NodePath.dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    await NodeFSP.writeFile(tempPath, content, "utf8");
+    if (mode !== undefined) {
+      await NodeFSP.chmod(tempPath, mode);
+    }
+    await NodeFSP.rename(tempPath, filePath);
+  } catch (error) {
+    await NodeFSP.rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+export async function writeJsonAtomic(filePath: string, payload: unknown): Promise<void> {
+  await writeTextAtomic(filePath, `${JSON.stringify(payload, null, 2)}\n`);
 }
 
 export async function ensureSkillsDirectoryStructure(skillsDir: string): Promise<void> {

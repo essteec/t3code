@@ -3,7 +3,6 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
-  ExternalLinkIcon,
   FolderIcon,
   FolderOpenIcon,
   GitBranchIcon,
@@ -134,7 +133,18 @@ export function SourcesPanel({
           <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="truncate text-sm font-medium">{source.name}</span>
+              {isExternalHttpUrl(source.url) ? (
+                <a
+                  href={source.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="truncate text-sm font-medium hover:underline"
+                >
+                  {source.name}
+                </a>
+              ) : (
+                <span className="truncate text-sm font-medium">{source.name}</span>
+              )}
               <span className="font-mono text-xs text-muted-foreground">
                 ./{source.relativePath}
               </span>
@@ -148,18 +158,6 @@ export function SourcesPanel({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {isExternalHttpUrl(source.url) ? (
-            <a
-              href={source.url}
-              target="_blank"
-              rel="noreferrer"
-              aria-label={`Open ${source.name}`}
-              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <ExternalLinkIcon className="size-3.5" />
-            </a>
-          ) : null}
-
           {isConfirming ? (
             <>
               <Button

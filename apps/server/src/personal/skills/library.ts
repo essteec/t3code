@@ -1,6 +1,4 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- standalone Node module for personal skills library */
-/* oxlint-disable effecttsgo/global-date -- standalone Node module timestamping */
-/* oxlint-disable effecttsgo/global-random -- temp file suffix */
 import type * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -19,6 +17,7 @@ import {
   skillsRawDir,
   skillsSourcesPath,
   withKeyLock,
+  writeJsonAtomic,
 } from "./config.ts";
 import {
   autoCommitSkillsMetadata,
@@ -40,18 +39,6 @@ import type {
   SyncLockfile,
   ValidationIssue,
 } from "./types.ts";
-
-async function writeJsonAtomic(filePath: string, payload: unknown): Promise<void> {
-  await NodeFSP.mkdir(NodePath.dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  try {
-    await NodeFSP.writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-    await NodeFSP.rename(tempPath, filePath);
-  } catch (error) {
-    await NodeFSP.rm(tempPath, { force: true }).catch(() => {});
-    throw error;
-  }
-}
 
 export async function readSafeContainedTextFile(
   rootDir: string,
@@ -206,8 +193,17 @@ export function parseLockfilePayload(
     return { lockfile: {}, issues };
   }
 
-  // Gracefully unwrap legacy { version: 1, sources: { ... } } lockfiles.
-  const entriesObject = "sources" in parsed && isRecord(parsed.sources) ? parsed.sources : parsed;
+  // Gracefully unwrap legacy { version: 1, sources: { ... } } lockfiles without misidentifying
+  // a real source named "sources" whose entry has a string reviewed/sha field.
+  const keys = Object.keys(parsed);
+  const isLegacyWrapper =
+    isRecord(parsed.sources) &&
+    typeof parsed.sources.reviewed !== "string" &&
+    typeof parsed.sources.sha !== "string" &&
+    keys.every(
+      (key) => key === "sources" || (key === "version" && typeof parsed.version === "number"),
+    );
+  const entriesObject = isLegacyWrapper ? (parsed.sources as Record<string, unknown>) : parsed;
 
   const result: Record<string, SyncLockEntry> = {};
   for (const [sourceKey, entry] of Object.entries(entriesObject)) {
@@ -459,6 +455,14 @@ export async function addSource(
     const existing = existingIndex >= 0 ? sources[existingIndex] : undefined;
 
     if (existing && existing.category !== category) {
+      if (category) {
+        const categoryDir = NodePath.resolve(skillsRawDir(skillsDir), category);
+        if (await pathExists(NodePath.join(categoryDir, ".git"))) {
+          throw new Error(
+            `Category "${category}" collides with an existing root repository at raw/${category}.`,
+          );
+        }
+      }
       const oldMirrorDir = resolveSourceMirrorDir(skillsDir, {
         id: existing.id,
         category: existing.category,
@@ -467,7 +471,12 @@ export async function addSource(
         id: parsed.id,
         category,
       });
-      if ((await pathExists(oldMirrorDir)) && !(await pathExists(newMirrorDir))) {
+      if (await pathExists(oldMirrorDir)) {
+        if (await pathExists(newMirrorDir)) {
+          throw new Error(
+            `Destination folder raw/${resolveSourceRelativePath({ id: parsed.id, category })} already exists.`,
+          );
+        }
         await NodeFSP.mkdir(NodePath.dirname(newMirrorDir), { recursive: true });
         await NodeFSP.rename(oldMirrorDir, newMirrorDir);
         await pruneEmptyCategoryDir(skillsDir, existing.category);
@@ -532,21 +541,33 @@ export async function removeSource(skillsDir: string, sourceId: string): Promise
     const categoriesToPrune = new Set<string>();
 
     if (targetSource) {
-      dirsToDelete.add(
-        resolveSourceMirrorDir(skillsDir, {
-          id: targetSource.id,
-          category: targetSource.category,
-        }),
+      const expectedDir = resolveSourceMirrorDir(skillsDir, {
+        id: targetSource.id,
+        category: targetSource.category,
+      });
+      if (await pathExists(expectedDir)) {
+        dirsToDelete.add(expectedDir);
+        if (targetSource.category) {
+          categoriesToPrune.add(targetSource.category);
+        }
+      } else if (matchingMirrors.length === 1) {
+        // Handle a registered source that was moved on disk to a different category.
+        const moved = matchingMirrors[0]!;
+        dirsToDelete.add(moved.absPath);
+        if (moved.category) {
+          categoriesToPrune.add(moved.category);
+        }
+      }
+    } else if (matchingMirrors.length === 1) {
+      const single = matchingMirrors[0]!;
+      dirsToDelete.add(single.absPath);
+      if (single.category) {
+        categoriesToPrune.add(single.category);
+      }
+    } else if (matchingMirrors.length > 1) {
+      throw new Error(
+        `Multiple repositories under raw/ share folder name "${sourceId}" (${matchingMirrors.map((m) => m.relativePath).join(", ")}). Remove one directly via scripts/sources.py or filesystem.`,
       );
-      if (targetSource.category) {
-        categoriesToPrune.add(targetSource.category);
-      }
-    }
-    for (const mirror of matchingMirrors) {
-      dirsToDelete.add(mirror.absPath);
-      if (mirror.category) {
-        categoriesToPrune.add(mirror.category);
-      }
     }
 
     for (const dirPath of dirsToDelete) {
@@ -755,14 +776,31 @@ export async function loadLibrarySnapshot(
     discoverRawMirrors(skillsDir),
   ]);
 
-  const mirrorById = new Map(rawScan.mirrors.map((mirror) => [mirror.id, mirror] as const));
+  const mirrorById = new Map<string, DiscoveredRawMirror>();
+  const duplicateMirrorIssues: ValidationIssue[] = [];
+  for (const mirror of rawScan.mirrors) {
+    const existing = mirrorById.get(mirror.id);
+    if (existing) {
+      duplicateMirrorIssues.push({
+        file: mirror.absPath,
+        message: `Duplicate mirror folder name "${mirror.id}" in raw/ (${existing.relativePath} and ${mirror.relativePath}).`,
+      });
+      continue;
+    }
+    mirrorById.set(mirror.id, mirror);
+  }
   const seenIds = new Set<string>();
   const categories = new Set<string>(rawScan.categoryFolders);
   const sourcesWithStatus: SourceWithStatus[] = [];
 
   for (const registered of sourcesResult.sources) {
     seenIds.add(registered.id);
-    const onDisk = mirrorById.get(registered.id);
+    const expectedPath = resolveSourceMirrorDir(skillsDir, {
+      id: registered.id,
+      category: registered.category,
+    });
+    const exactMatch = rawScan.mirrors.find((mirror) => mirror.absPath === expectedPath);
+    const onDisk = exactMatch ?? mirrorById.get(registered.id);
     // Filesystem is source of truth if the Maintainer or user moved a repo folder on disk.
     const effectiveCategory = onDisk ? onDisk.category : registered.category;
     const effectiveRelativePath = onDisk
@@ -789,6 +827,7 @@ export async function loadLibrarySnapshot(
   // Also surface any git repos cloned directly under raw/ by the Maintainer or user.
   for (const mirror of rawScan.mirrors) {
     if (seenIds.has(mirror.id)) continue;
+    seenIds.add(mirror.id);
     let name = mirror.id;
     let url = mirror.originUrl ?? "";
     if (mirror.originUrl) {
@@ -832,6 +871,11 @@ export async function loadLibrarySnapshot(
     sources: sourcesWithStatus,
     categories: [...categories].toSorted((a, b) => a.localeCompare(b)),
     skillSets: skillSetsResult.skillSets,
-    issues: [...sourcesResult.issues, ...lockfileResult.issues, ...skillSetsResult.issues],
+    issues: [
+      ...sourcesResult.issues,
+      ...lockfileResult.issues,
+      ...skillSetsResult.issues,
+      ...duplicateMirrorIssues,
+    ],
   };
 }

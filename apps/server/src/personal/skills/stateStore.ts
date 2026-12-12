@@ -1,11 +1,10 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- standalone Node state store for personal skills */
 /* oxlint-disable effecttsgo/global-date -- standalone Node state store timestamps */
-/* oxlint-disable effecttsgo/global-random -- temp file suffix */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import { isRecord, withKeyLock } from "./config.ts";
+import { isRecord, withKeyLock, writeJsonAtomic } from "./config.ts";
 import type {
   EffectiveOverlaySnapshot,
   InstructionLayerRecord,
@@ -55,18 +54,6 @@ async function readJsonFileStrict<T>(filePath: string, fallback: T): Promise<T> 
   }
 }
 
-async function writeJsonFileAtomic(filePath: string, payload: unknown): Promise<void> {
-  await NodeFSP.mkdir(NodePath.dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  try {
-    await NodeFSP.writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-    await NodeFSP.rename(tempPath, filePath);
-  } catch (error) {
-    await NodeFSP.rm(tempPath, { force: true }).catch(() => {});
-    throw error;
-  }
-}
-
 function normalizeSelectionRecord(threadId: string, raw: unknown): ThreadSkillSelection | null {
   if (!isRecord(raw)) return null;
   const rawAgentId =
@@ -99,7 +86,10 @@ function normalizeLayerRecord(raw: unknown): InstructionLayerRecord | null {
   if (!isRecord(raw)) return null;
   const rawLayer = raw.layer;
   const layer: InstructionLayerRecord["layer"] =
-    rawLayer === "global" || rawLayer === "workspace" || rawLayer === "skill-set"
+    rawLayer === "global" ||
+    rawLayer === "workspace" ||
+    rawLayer === "skill-set" ||
+    rawLayer === "maintainer"
       ? rawLayer
       : "agent";
   return {
@@ -220,7 +210,7 @@ export async function setThreadSelection(
       map[input.threadId] = selection;
     }
 
-    await writeJsonFileAtomic(filePath, map);
+    await writeJsonAtomic(filePath, map);
     return selection;
   });
 }
@@ -236,7 +226,7 @@ export async function recordEffectiveOverlaySnapshot(
       throw new Error(`Refusing to overwrite corrupt JSON file "${filePath}": expected an array.`);
     }
     const next = [snapshot, ...existing].slice(0, MAX_OVERLAY_SNAPSHOTS_PER_THREAD);
-    await writeJsonFileAtomic(filePath, next);
+    await writeJsonAtomic(filePath, next);
   });
 }
 

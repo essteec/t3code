@@ -22,6 +22,36 @@ import { useOpenMaintainer } from "./useOpenMaintainer";
 
 type SkillsTab = "agents" | "sets" | "sources" | "global";
 
+function unpackLoadedResults(
+  results: readonly [
+    PromiseSettledResult<LibrarySnapshot>,
+    PromiseSettledResult<AgentsSnapshot>,
+    PromiseSettledResult<GlobalPromptSnapshot>,
+  ],
+) {
+  const errors: string[] = [];
+  const [libRes, agentsRes, promptRes] = results;
+  if (libRes.status === "rejected") {
+    errors.push(libRes.reason instanceof Error ? libRes.reason.message : String(libRes.reason));
+  }
+  if (agentsRes.status === "rejected") {
+    errors.push(
+      agentsRes.reason instanceof Error ? agentsRes.reason.message : String(agentsRes.reason),
+    );
+  }
+  if (promptRes.status === "rejected") {
+    errors.push(
+      promptRes.reason instanceof Error ? promptRes.reason.message : String(promptRes.reason),
+    );
+  }
+  return {
+    library: libRes.status === "fulfilled" ? libRes.value : undefined,
+    agents: agentsRes.status === "fulfilled" ? agentsRes.value : undefined,
+    prompt: promptRes.status === "fulfilled" ? promptRes.value : undefined,
+    error: errors[0] ?? null,
+  };
+}
+
 export function SkillsPage() {
   const { environments } = useEnvironments();
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(null);
@@ -32,6 +62,7 @@ export function SkillsPage() {
   const [globalPrompt, setGlobalPrompt] = useState<GlobalPromptSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [globalPromptRevision, setGlobalPromptRevision] = useState(0);
   const refreshSeqRef = useRef(0);
 
   const effectiveEnvironmentId: EnvironmentId | null =
@@ -39,47 +70,17 @@ export function SkillsPage() {
       ? selectedEnvironmentId
       : (environments[0]?.environmentId ?? null);
 
-  const { opening: openingMaintainer, openMaintainer } = useOpenMaintainer(effectiveEnvironmentId);
+  const {
+    ready: maintainerReady,
+    opening: openingMaintainer,
+    openMaintainer,
+  } = useOpenMaintainer(effectiveEnvironmentId);
 
   const isCurrentEnvironmentLoaded = loadedEnvironmentId === effectiveEnvironmentId;
   const activeLibrary = isCurrentEnvironmentLoaded ? library : null;
   const activeAgentsSnapshot = isCurrentEnvironmentLoaded ? agentsSnapshot : null;
   const activeGlobalPrompt = isCurrentEnvironmentLoaded ? globalPrompt : null;
   const activeErrorMessage = isCurrentEnvironmentLoaded ? errorMessage : null;
-
-  const applyLoadedResults = (
-    results: readonly [
-      PromiseSettledResult<LibrarySnapshot>,
-      PromiseSettledResult<AgentsSnapshot>,
-      PromiseSettledResult<GlobalPromptSnapshot>,
-    ],
-  ) => {
-    const errors: string[] = [];
-    const [libRes, agentsRes, promptRes] = results;
-    if (libRes.status === "fulfilled") {
-      setLibrary(libRes.value);
-    } else {
-      errors.push(libRes.reason instanceof Error ? libRes.reason.message : String(libRes.reason));
-    }
-    if (agentsRes.status === "fulfilled") {
-      setAgentsSnapshot(agentsRes.value);
-    } else {
-      errors.push(
-        agentsRes.reason instanceof Error ? agentsRes.reason.message : String(agentsRes.reason),
-      );
-    }
-    if (promptRes.status === "fulfilled") {
-      setGlobalPrompt(promptRes.value);
-    } else {
-      errors.push(
-        promptRes.reason instanceof Error ? promptRes.reason.message : String(promptRes.reason),
-      );
-    }
-
-    setLoadedEnvironmentId(effectiveEnvironmentId);
-    setErrorMessage(errors.length > 0 ? (errors[0] ?? null) : null);
-    setLoading(false);
-  };
 
   const refreshAll = async () => {
     const seq = ++refreshSeqRef.current;
@@ -90,7 +91,16 @@ export function SkillsPage() {
       fetchGlobalPrompt(effectiveEnvironmentId),
     ]);
     if (seq !== refreshSeqRef.current) return;
-    applyLoadedResults(results);
+    const unpacked = unpackLoadedResults(results);
+    if (unpacked.library !== undefined) setLibrary(unpacked.library);
+    if (unpacked.agents !== undefined) setAgentsSnapshot(unpacked.agents);
+    if (unpacked.prompt !== undefined) {
+      setGlobalPrompt(unpacked.prompt);
+      setGlobalPromptRevision((rev) => rev + 1);
+    }
+    setLoadedEnvironmentId(effectiveEnvironmentId);
+    setErrorMessage(unpacked.error);
+    setLoading(false);
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads personal skills, agents, and global prompt snapshots when target environment changes
@@ -103,32 +113,17 @@ export function SkillsPage() {
       fetchGlobalPrompt(effectiveEnvironmentId, controller.signal),
     ]).then((results) => {
       if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
-      const errors: string[] = [];
-      const [libRes, agentsRes, promptRes] = results;
-      if (libRes.status === "fulfilled") {
-        setLibrary(libRes.value);
-      } else {
-        setLibrary(null);
-        errors.push(libRes.reason instanceof Error ? libRes.reason.message : String(libRes.reason));
-      }
-      if (agentsRes.status === "fulfilled") {
-        setAgentsSnapshot(agentsRes.value);
-      } else {
-        setAgentsSnapshot(null);
-        errors.push(
-          agentsRes.reason instanceof Error ? agentsRes.reason.message : String(agentsRes.reason),
-        );
-      }
-      if (promptRes.status === "fulfilled") {
-        setGlobalPrompt(promptRes.value);
+      const unpacked = unpackLoadedResults(results);
+      setLibrary(unpacked.library ?? null);
+      setAgentsSnapshot(unpacked.agents ?? null);
+      if (unpacked.prompt !== undefined) {
+        setGlobalPrompt(unpacked.prompt);
+        setGlobalPromptRevision((rev) => rev + 1);
       } else {
         setGlobalPrompt(null);
-        errors.push(
-          promptRes.reason instanceof Error ? promptRes.reason.message : String(promptRes.reason),
-        );
       }
       setLoadedEnvironmentId(effectiveEnvironmentId);
-      setErrorMessage(errors.length > 0 ? (errors[0] ?? null) : null);
+      setErrorMessage(unpacked.error);
       setLoading(false);
     });
     return () => {
@@ -228,7 +223,7 @@ export function SkillsPage() {
           <Button
             size="xs"
             variant="default"
-            disabled={openingMaintainer || effectiveEnvironmentId === null}
+            disabled={openingMaintainer || !maintainerReady}
             onClick={handleOpenMaintainer}
           >
             <MessageSquarePlusIcon className="size-3.5" />
@@ -278,6 +273,7 @@ export function SkillsPage() {
 
           {activeTab === "sets" ? (
             <SkillSetsPanel
+              key={effectiveEnvironmentId ?? "primary"}
               skillsDir={activeLibrary?.skillsDir ?? "~/.unify/skills"}
               skillSets={activeLibrary?.skillSets ?? []}
               onOpenMaintainer={handleOpenMaintainer}
@@ -287,6 +283,7 @@ export function SkillsPage() {
 
           {activeTab === "sources" ? (
             <SourcesPanel
+              key={effectiveEnvironmentId ?? "primary"}
               environmentId={effectiveEnvironmentId}
               skillsDir={activeLibrary?.skillsDir ?? "~/.unify/skills"}
               sources={activeLibrary?.sources ?? []}
@@ -300,7 +297,7 @@ export function SkillsPage() {
 
           {activeTab === "global" ? (
             <GlobalPromptPanel
-              key={`${effectiveEnvironmentId ?? "primary"}:${activeGlobalPrompt?.filePath ?? "global"}:${activeGlobalPrompt?.content ?? ""}`}
+              key={`${effectiveEnvironmentId ?? "primary"}:${activeGlobalPrompt?.filePath ?? "global"}:${globalPromptRevision}`}
               environmentId={effectiveEnvironmentId}
               filePath={activeGlobalPrompt?.filePath ?? "~/.unify/global.md"}
               savedContent={activeGlobalPrompt?.content ?? ""}
