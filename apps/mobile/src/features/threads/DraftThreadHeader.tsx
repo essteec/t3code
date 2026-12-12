@@ -21,6 +21,7 @@ export function DraftThreadHeader(props: {
   readonly thread: EnvironmentThreadShell;
   readonly project: EnvironmentProject;
   readonly cwd: string | null;
+  readonly draftKey: string | null;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -50,6 +51,7 @@ export function DraftThreadHeader(props: {
   return (
     <ThreadHeader
       draft
+      personalDraftKey={props.draftKey ?? undefined}
       title={gt`New thread`}
       subtitle=""
       hasThreadCwd={props.cwd !== null}

@@ -1,4 +1,4 @@
-import { useNavigation, useRoute } from "@react-navigation/native";
+import { StackActions, useNavigation, useRoute } from "@react-navigation/native";
 import { use, type ComponentProps } from "react";
 import { Platform } from "react-native";
 
@@ -37,6 +37,9 @@ export function SettingsRow(props: {
   const onPress = () => {
     if (props.target) {
       if (inList) openSettings(navigation, props.target);
+      // Narrowing keeps the remaining SettingsPageTarget union within TS's 25-member navigate overload limit.
+      else if (props.target === "SettingsPersonalAgentsSkills")
+        navigation.dispatch(StackActions.push(props.target));
       else navigation.navigate(props.target);
     } else if (props.fullScreenTarget) {
       navigation.navigate(props.fullScreenTarget);
