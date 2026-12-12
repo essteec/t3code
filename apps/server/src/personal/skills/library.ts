@@ -6,33 +6,35 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import {
-  assertValidGitRef,
-  assertValidGitSha,
-  assertValidSourceUrl,
   isRealPathInsideDir,
   isRecord,
   isValidGitSha,
+  normalizeAndValidateCategory,
   normalizeAndValidateWatchedPaths,
+  parseSourceUrlMetadata,
+  resolveUnifyHomeDir,
   sanitizeSlug,
   skillsCollectionsDir,
   skillsLockfilePath,
+  skillsRawDir,
   skillsSourcesPath,
   withKeyLock,
 } from "./config.ts";
 import {
-  computeWatchedPathDiff,
+  autoCommitSkillsMetadata,
+  cloneOrSyncSourceMirror,
   ensureSkillsGitRepo,
   pathExists,
   readHeadSha,
+  readOriginUrl,
   resolveSourceMirrorDir,
-  syncSourceMirror,
+  resolveSourceRelativePath,
 } from "./git.ts";
 import type {
   LibrarySnapshot,
   SkillEntry,
   SkillSetEntry,
   SkillSource,
-  SourceSyncDelta,
   SourceWithStatus,
   SyncLockEntry,
   SyncLockfile,
@@ -123,12 +125,18 @@ function parseSourcesPayload(
       issues.push({ file: filePath, message: `sources[${index}] is missing a non-empty "url".` });
       continue;
     }
-    const rawName =
-      typeof item.name === "string" && item.name.trim().length > 0 ? item.name.trim() : rawUrl;
+
+    let derived: ReturnType<typeof parseSourceUrlMetadata> | null = null;
+    try {
+      derived = parseSourceUrlMetadata(rawUrl, { allowLocalPaths: true });
+    } catch {
+      derived = null;
+    }
+
     const rawId =
       typeof item.id === "string" && item.id.trim().length > 0
         ? sanitizeSlug(item.id)
-        : sanitizeSlug(rawName) || `source-${index + 1}`;
+        : (derived?.id ?? `source-${index + 1}`);
     if (rawId.length === 0) {
       issues.push({ file: filePath, message: `sources[${index}] has an invalid source id.` });
       continue;
@@ -139,7 +147,24 @@ function parseSourcesPayload(
     }
     seenIds.add(rawId);
 
-    const ref = typeof item.ref === "string" && item.ref.trim().length > 0 ? item.ref.trim() : null;
+    const rawName =
+      typeof item.name === "string" && item.name.trim().length > 0
+        ? item.name.trim()
+        : (derived?.name ?? rawUrl);
+
+    let category: string | null = null;
+    if (typeof item.category === "string" && item.category.trim().length > 0) {
+      try {
+        category = normalizeAndValidateCategory(item.category);
+      } catch (error) {
+        issues.push({
+          file: filePath,
+          message: error instanceof Error ? error.message : `Invalid category for "${rawId}".`,
+        });
+        continue;
+      }
+    }
+
     const watchedPaths = Array.isArray(item.watchedPaths)
       ? item.watchedPaths
           .filter((entry): entry is string => typeof entry === "string")
@@ -150,8 +175,9 @@ function parseSourcesPayload(
     sources.push({
       id: rawId,
       name: rawName,
-      url: rawUrl,
-      ref,
+      url: derived?.url ?? rawUrl,
+      category,
+      relativePath: resolveSourceRelativePath({ id: rawId, category }),
       watchedPaths,
     });
   }
@@ -159,7 +185,7 @@ function parseSourcesPayload(
   return { sources, issues };
 }
 
-function parseLockfilePayload(
+export function parseLockfilePayload(
   raw: string,
   filePath: string,
 ): { readonly lockfile: SyncLockfile; readonly issues: ReadonlyArray<ValidationIssue> } {
@@ -180,24 +206,26 @@ function parseLockfilePayload(
     return { lockfile: {}, issues };
   }
 
+  // Gracefully unwrap legacy { version: 1, sources: { ... } } lockfiles.
+  const entriesObject = "sources" in parsed && isRecord(parsed.sources) ? parsed.sources : parsed;
+
   const result: Record<string, SyncLockEntry> = {};
-  for (const [sourceId, entry] of Object.entries(parsed)) {
+  for (const [sourceKey, entry] of Object.entries(entriesObject)) {
     const rawSha =
       typeof entry === "string"
         ? entry.trim()
-        : isRecord(entry) && typeof entry.sha === "string"
-          ? entry.sha.trim()
-          : "";
+        : isRecord(entry) && typeof entry.reviewed === "string"
+          ? entry.reviewed.trim()
+          : isRecord(entry) && typeof entry.sha === "string"
+            ? entry.sha.trim()
+            : "";
     if (rawSha.length > 0 && isValidGitSha(rawSha)) {
-      result[sourceId] = {
-        sha: rawSha,
-        pinnedAt: isRecord(entry) && typeof entry.pinnedAt === "string" ? entry.pinnedAt : "",
-      };
+      result[sourceKey] = { reviewed: rawSha };
       continue;
     }
     issues.push({
       file: filePath,
-      message: `Malformed lockfile entry for source "${sourceId}".`,
+      message: `Malformed lockfile entry for source "${sourceKey}".`,
     });
   }
 
@@ -230,7 +258,14 @@ async function readSources(skillsDir: string): Promise<{
 
 async function writeSources(skillsDir: string, sources: ReadonlyArray<SkillSource>): Promise<void> {
   await ensureSkillsGitRepo(skillsDir);
-  await writeJsonAtomic(skillsSourcesPath(skillsDir), sources);
+  const serialized = sources.map((source) => ({
+    id: source.id,
+    name: source.name,
+    url: source.url,
+    category: source.category,
+    watchedPaths: source.watchedPaths,
+  }));
+  await writeJsonAtomic(skillsSourcesPath(skillsDir), serialized);
 }
 
 async function readLockfile(skillsDir: string): Promise<{
@@ -259,24 +294,145 @@ async function readLockfile(skillsDir: string): Promise<{
 
 async function writeLockfile(skillsDir: string, lockfile: SyncLockfile): Promise<void> {
   await ensureSkillsGitRepo(skillsDir);
-  await writeJsonAtomic(skillsLockfilePath(skillsDir), lockfile);
+  const sorted = Object.fromEntries(
+    Object.entries(lockfile).toSorted(([a], [b]) => a.localeCompare(b)),
+  );
+  await writeJsonAtomic(skillsLockfilePath(skillsDir), sorted);
 }
 
-function getLockEntry(lockfile: SyncLockfile, sourceId: string): SyncLockEntry | undefined {
-  return Object.hasOwn(lockfile, sourceId) ? lockfile[sourceId] : undefined;
+function getReviewedSha(
+  lockfile: SyncLockfile,
+  source: { readonly name: string; readonly id: string },
+): string | null {
+  if (Object.hasOwn(lockfile, source.name)) {
+    return lockfile[source.name]?.reviewed ?? null;
+  }
+  if (Object.hasOwn(lockfile, source.id)) {
+    return lockfile[source.id]?.reviewed ?? null;
+  }
+  return null;
 }
 
-export async function upsertSource(
+async function pruneEmptyCategoryDir(skillsDir: string, category: string | null): Promise<void> {
+  if (!category) return;
+  const rawRoot = NodePath.resolve(skillsRawDir(skillsDir));
+  const categoryDir = NodePath.resolve(rawRoot, category);
+  if (!(await isRealPathInsideDir(rawRoot, categoryDir))) return;
+  try {
+    const remaining = await NodeFSP.readdir(categoryDir);
+    if (remaining.length === 0) {
+      await NodeFSP.rmdir(categoryDir);
+    }
+  } catch {
+    // Ignore if already removed or non-empty.
+  }
+}
+
+interface DiscoveredRawMirror {
+  readonly id: string;
+  readonly category: string | null;
+  readonly relativePath: string;
+  readonly absPath: string;
+  readonly headSha: string | null;
+  readonly originUrl: string | null;
+}
+
+async function discoverRawMirrors(skillsDir: string): Promise<{
+  readonly mirrors: ReadonlyArray<DiscoveredRawMirror>;
+  readonly categoryFolders: ReadonlyArray<string>;
+}> {
+  const rawRoot = skillsRawDir(skillsDir);
+  if (!(await pathExists(rawRoot))) {
+    return { mirrors: [], categoryFolders: [] };
+  }
+
+  let topEntries: Array<NodeFS.Dirent>;
+  try {
+    topEntries = await NodeFSP.readdir(rawRoot, { withFileTypes: true });
+  } catch {
+    return { mirrors: [], categoryFolders: [] };
+  }
+
+  const mirrors: DiscoveredRawMirror[] = [];
+  const categoryFolders = new Set<string>();
+
+  for (const entry of topEntries
+    .filter((item) => item.isDirectory() && !item.name.startsWith("."))
+    .toSorted((a, b) => a.name.localeCompare(b.name))) {
+    const entryPath = NodePath.join(rawRoot, entry.name);
+    if (!(await isRealPathInsideDir(rawRoot, entryPath))) {
+      continue;
+    }
+
+    if (await pathExists(NodePath.join(entryPath, ".git"))) {
+      const [headSha, originUrl] = await Promise.all([
+        readHeadSha(entryPath),
+        readOriginUrl(entryPath),
+      ]);
+      mirrors.push({
+        id: sanitizeSlug(entry.name) || entry.name,
+        category: null,
+        relativePath: entry.name,
+        absPath: entryPath,
+        headSha,
+        originUrl,
+      });
+      continue;
+    }
+
+    let childEntries: Array<NodeFS.Dirent>;
+    try {
+      childEntries = await NodeFSP.readdir(entryPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    let foundChildMirror = false;
+    for (const child of childEntries
+      .filter((item) => item.isDirectory() && !item.name.startsWith("."))
+      .toSorted((a, b) => a.name.localeCompare(b.name))) {
+      const childPath = NodePath.join(entryPath, child.name);
+      if (!(await isRealPathInsideDir(rawRoot, childPath))) {
+        continue;
+      }
+      if (!(await pathExists(NodePath.join(childPath, ".git")))) {
+        continue;
+      }
+      foundChildMirror = true;
+      const [headSha, originUrl] = await Promise.all([
+        readHeadSha(childPath),
+        readOriginUrl(childPath),
+      ]);
+      mirrors.push({
+        id: sanitizeSlug(child.name) || child.name,
+        category: entry.name,
+        relativePath: `${entry.name}/${child.name}`,
+        absPath: childPath,
+        headSha,
+        originUrl,
+      });
+    }
+
+    if (foundChildMirror) {
+      categoryFolders.add(entry.name);
+    }
+  }
+
+  return {
+    mirrors,
+    categoryFolders: [...categoryFolders].toSorted((a, b) => a.localeCompare(b)),
+  };
+}
+
+export async function addSource(
   skillsDir: string,
   input: {
-    readonly id?: string;
-    readonly name: string;
     readonly url: string;
-    readonly ref?: string | null;
-    readonly watchedPaths: ReadonlyArray<string>;
+    readonly category?: string | null;
+    readonly watchedPaths?: ReadonlyArray<string>;
     readonly allowLocalPaths?: boolean;
   },
-): Promise<SkillSource> {
+): Promise<{ readonly source: SkillSource; readonly headSha: string }> {
   return withKeyLock(`repo-write:${NodePath.resolve(skillsDir)}`, async () => {
     const { sources, issues } = await readSources(skillsDir);
     if (issues.length > 0) {
@@ -284,33 +440,73 @@ export async function upsertSource(
         `Cannot modify sources.json while it has validation errors: ${issues[0]?.message}`,
       );
     }
+    const { lockfile, issues: lockIssues } = await readLockfile(skillsDir);
+    if (lockIssues.length > 0) {
+      throw new Error(
+        `Cannot modify .sync-lock.json while it has validation errors: ${lockIssues[0]?.message}`,
+      );
+    }
 
-    const url = assertValidSourceUrl(input.url, {
+    const parsed = parseSourceUrlMetadata(input.url, {
       allowLocalPaths: input.allowLocalPaths ?? true,
     });
-    const name = input.name.trim() || url;
-    const id = sanitizeSlug(input.id?.trim() || name);
-    if (id.length === 0) {
-      throw new Error("Skill Source ID/name must contain alphanumeric characters.");
+    const category = normalizeAndValidateCategory(input.category);
+    const watchedPaths = input.watchedPaths
+      ? normalizeAndValidateWatchedPaths(input.watchedPaths)
+      : [];
+
+    const existingIndex = sources.findIndex((source) => source.id === parsed.id);
+    const existing = existingIndex >= 0 ? sources[existingIndex] : undefined;
+
+    if (existing && existing.category !== category) {
+      const oldMirrorDir = resolveSourceMirrorDir(skillsDir, {
+        id: existing.id,
+        category: existing.category,
+      });
+      const newMirrorDir = resolveSourceMirrorDir(skillsDir, {
+        id: parsed.id,
+        category,
+      });
+      if ((await pathExists(oldMirrorDir)) && !(await pathExists(newMirrorDir))) {
+        await NodeFSP.mkdir(NodePath.dirname(newMirrorDir), { recursive: true });
+        await NodeFSP.rename(oldMirrorDir, newMirrorDir);
+        await pruneEmptyCategoryDir(skillsDir, existing.category);
+      }
     }
-    const ref = input.ref && input.ref.trim().length > 0 ? assertValidGitRef(input.ref) : null;
-    const watchedPaths = normalizeAndValidateWatchedPaths(input.watchedPaths);
+
+    const { headSha } = await cloneOrSyncSourceMirror(skillsDir, {
+      id: parsed.id,
+      url: parsed.url,
+      category,
+      allowLocalPaths: input.allowLocalPaths ?? true,
+    });
 
     const normalized: SkillSource = {
-      id,
-      name,
-      url,
-      ref,
-      watchedPaths,
+      id: parsed.id,
+      name: parsed.name,
+      url: parsed.url,
+      category,
+      relativePath: resolveSourceRelativePath({ id: parsed.id, category }),
+      watchedPaths: watchedPaths.length > 0 ? watchedPaths : (existing?.watchedPaths ?? []),
     };
 
-    const existingIndex = sources.findIndex((source) => source.id === id);
-    const next =
+    const nextSources =
       existingIndex >= 0
         ? sources.map((source, index) => (index === existingIndex ? normalized : source))
         : [...sources, normalized];
-    await writeSources(skillsDir, next);
-    return normalized;
+    await writeSources(skillsDir, nextSources);
+
+    // Auto-pin initial HEAD as reviewed baseline so a fresh clone never shows bogus diffs.
+    const existingReviewed = getReviewedSha(lockfile, normalized);
+    if (!existingReviewed) {
+      const nextLock: Record<string, SyncLockEntry> = { ...lockfile };
+      delete nextLock[normalized.id];
+      nextLock[normalized.name] = { reviewed: headSha };
+      await writeLockfile(skillsDir, nextLock);
+    }
+
+    await autoCommitSkillsMetadata(skillsDir, `chore(sources): add ${normalized.name}`);
+    return { source: normalized, headSha };
   });
 }
 
@@ -323,17 +519,66 @@ export async function removeSource(skillsDir: string, sourceId: string): Promise
       );
     }
 
-    const next = sources.filter((source) => source.id !== sourceId);
-    if (next.length === sources.length) {
+    const { mirrors } = await discoverRawMirrors(skillsDir);
+    const targetSource = sources.find((source) => source.id === sourceId);
+    const matchingMirrors = mirrors.filter((mirror) => mirror.id === sourceId);
+
+    if (!targetSource && matchingMirrors.length === 0) {
       return false;
     }
-    await writeSources(skillsDir, next);
+
+    const rawRoot = NodePath.resolve(skillsRawDir(skillsDir));
+    const dirsToDelete = new Set<string>();
+    const categoriesToPrune = new Set<string>();
+
+    if (targetSource) {
+      dirsToDelete.add(
+        resolveSourceMirrorDir(skillsDir, {
+          id: targetSource.id,
+          category: targetSource.category,
+        }),
+      );
+      if (targetSource.category) {
+        categoriesToPrune.add(targetSource.category);
+      }
+    }
+    for (const mirror of matchingMirrors) {
+      dirsToDelete.add(mirror.absPath);
+      if (mirror.category) {
+        categoriesToPrune.add(mirror.category);
+      }
+    }
+
+    for (const dirPath of dirsToDelete) {
+      if (await isRealPathInsideDir(rawRoot, dirPath)) {
+        await NodeFSP.rm(dirPath, { recursive: true, force: true });
+      }
+    }
+    for (const category of categoriesToPrune) {
+      await pruneEmptyCategoryDir(skillsDir, category);
+    }
+
+    if (targetSource) {
+      const nextSources = sources.filter((source) => source.id !== sourceId);
+      await writeSources(skillsDir, nextSources);
+    }
 
     const { lockfile, issues: lockIssues } = await readLockfile(skillsDir);
-    if (lockIssues.length === 0 && Object.hasOwn(lockfile, sourceId)) {
-      const rest = Object.fromEntries(Object.entries(lockfile).filter(([key]) => key !== sourceId));
-      await writeLockfile(skillsDir, rest);
+    if (lockIssues.length === 0) {
+      const keysToRemove = new Set<string>([sourceId]);
+      if (targetSource) {
+        keysToRemove.add(targetSource.name);
+      }
+      const nextEntries = Object.entries(lockfile).filter(([key]) => !keysToRemove.has(key));
+      if (nextEntries.length !== Object.keys(lockfile).length) {
+        await writeLockfile(skillsDir, Object.fromEntries(nextEntries));
+      }
     }
+
+    await autoCommitSkillsMetadata(
+      skillsDir,
+      `chore(sources): remove ${targetSource?.name ?? sourceId}`,
+    );
     return true;
   });
 }
@@ -499,187 +744,93 @@ export async function discoverSkillSets(skillsDir: string): Promise<{
   return { skillSets, issues };
 }
 
-async function computeDeltaForSource(input: {
-  readonly source: SkillSource;
-  readonly mirrorDir: string;
-  readonly headSha: string;
-  readonly pinnedSha: string | null;
-}): Promise<SourceSyncDelta> {
-  try {
-    const diffResult = await computeWatchedPathDiff({
-      mirrorDir: input.mirrorDir,
-      pinnedSha: input.pinnedSha,
-      headSha: input.headSha,
-      watchedPaths: input.source.watchedPaths,
-    });
-    return {
-      sourceId: input.source.id,
-      mirrorDir: input.mirrorDir,
-      headSha: input.headSha,
-      pinnedSha: input.pinnedSha,
-      hasChanges: diffResult.hasChanges,
-      changedFiles: diffResult.changedFiles,
-      diff: diffResult.diff,
-      syncedAt: new Date().toISOString(),
-      error: null,
-    };
-  } catch (error) {
-    return {
-      sourceId: input.source.id,
-      mirrorDir: input.mirrorDir,
-      headSha: input.headSha,
-      pinnedSha: input.pinnedSha,
-      hasChanges: false,
-      changedFiles: [],
-      diff: "",
-      syncedAt: new Date().toISOString(),
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
-}
-
-async function inspectSourceDelta(
+export async function loadLibrarySnapshot(
   skillsDir: string,
-  source: SkillSource,
-  lockfile: SyncLockfile,
-): Promise<SourceSyncDelta> {
-  const mirrorDir = resolveSourceMirrorDir(skillsDir, source);
-  const pinnedSha = getLockEntry(lockfile, source.id)?.sha ?? null;
-  const headSha = await readHeadSha(mirrorDir);
-  if (headSha === null) {
-    return {
-      sourceId: source.id,
-      mirrorDir,
-      headSha: null,
-      pinnedSha,
-      hasChanges: false,
-      changedFiles: [],
-      diff: "",
-      syncedAt: null,
-      error: null,
-    };
-  }
-  return computeDeltaForSource({ source, mirrorDir, headSha, pinnedSha });
-}
-
-export async function syncSourceById(
-  skillsDir: string,
-  sourceId: string,
-  options?: { readonly allowLocalPaths?: boolean },
-): Promise<SourceSyncDelta> {
-  return withKeyLock(`sync:${NodePath.resolve(skillsDir)}:${sourceId}`, async () => {
-    const { sources } = await readSources(skillsDir);
-    const { lockfile } = await readLockfile(skillsDir);
-    const source = sources.find((entry) => entry.id === sourceId);
-    if (!source) {
-      throw new Error(`Unknown Skill Source "${sourceId}".`);
-    }
-
-    const mirrorDir = resolveSourceMirrorDir(skillsDir, source);
-    const pinnedSha = getLockEntry(lockfile, source.id)?.sha ?? null;
-
-    try {
-      const { headSha } = await syncSourceMirror(skillsDir, source, options);
-      return await computeDeltaForSource({ source, mirrorDir, headSha, pinnedSha });
-    } catch (error) {
-      return {
-        sourceId: source.id,
-        mirrorDir,
-        headSha: await readHeadSha(mirrorDir),
-        pinnedSha,
-        hasChanges: false,
-        changedFiles: [],
-        diff: "",
-        syncedAt: new Date().toISOString(),
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
-  });
-}
-
-export async function syncAllSources(
-  skillsDir: string,
-  options?: { readonly allowLocalPaths?: boolean },
-): Promise<ReadonlyArray<SourceSyncDelta>> {
-  const { sources } = await readSources(skillsDir);
-  const results: SourceSyncDelta[] = [];
-  for (const source of sources) {
-    results.push(await syncSourceById(skillsDir, source.id, options));
-  }
-  return results;
-}
-
-export async function pinSourceById(
-  skillsDir: string,
-  sourceId: string,
-  explicitSha?: string,
-): Promise<{ readonly sourceId: string; readonly sha: string; readonly pinnedAt: string }> {
-  return withKeyLock(`repo-write:${NodePath.resolve(skillsDir)}`, async () => {
-    const { sources, issues: sourceIssues } = await readSources(skillsDir);
-    if (sourceIssues.length > 0) {
-      throw new Error(
-        `Cannot pin while sources.json has validation errors: ${sourceIssues[0]?.message}`,
-      );
-    }
-    const { lockfile, issues: lockIssues } = await readLockfile(skillsDir);
-    if (lockIssues.length > 0) {
-      throw new Error(
-        `Cannot pin while .sync-lock.json has validation errors: ${lockIssues[0]?.message}`,
-      );
-    }
-
-    const source = sources.find((entry) => entry.id === sourceId);
-    if (!source) {
-      throw new Error(`Unknown Skill Source "${sourceId}".`);
-    }
-
-    const mirrorDir = resolveSourceMirrorDir(skillsDir, source);
-    const rawTargetSha = explicitSha?.trim() || (await readHeadSha(mirrorDir));
-    if (!rawTargetSha) {
-      throw new Error(`Source "${sourceId}" has not been synced yet; sync before pinning.`);
-    }
-    const targetSha = assertValidGitSha(rawTargetSha, "pin SHA");
-
-    const pinnedAt = new Date().toISOString();
-    const nextLockfile: SyncLockfile = {
-      ...lockfile,
-      [sourceId]: { sha: targetSha, pinnedAt },
-    };
-    await writeLockfile(skillsDir, nextLockfile);
-    return { sourceId, sha: targetSha, pinnedAt };
-  });
-}
-
-export async function loadLibrarySnapshot(skillsDir: string): Promise<LibrarySnapshot> {
-  const [sourcesResult, lockfileResult, skillSetsResult] = await Promise.all([
+  unifyDir = resolveUnifyHomeDir(),
+): Promise<LibrarySnapshot> {
+  const [sourcesResult, lockfileResult, skillSetsResult, rawScan] = await Promise.all([
     readSources(skillsDir),
     readLockfile(skillsDir),
     discoverSkillSets(skillsDir),
+    discoverRawMirrors(skillsDir),
   ]);
 
+  const mirrorById = new Map(rawScan.mirrors.map((mirror) => [mirror.id, mirror] as const));
+  const seenIds = new Set<string>();
+  const categories = new Set<string>(rawScan.categoryFolders);
   const sourcesWithStatus: SourceWithStatus[] = [];
-  for (const source of sourcesResult.sources) {
-    const mirrorDir = resolveSourceMirrorDir(skillsDir, source);
-    const mirrorExists = await pathExists(NodePath.join(mirrorDir, ".git"));
-    const headSha = mirrorExists ? await readHeadSha(mirrorDir) : null;
-    const lockEntry = getLockEntry(lockfileResult.lockfile, source.id);
-    const delta = mirrorExists
-      ? await inspectSourceDelta(skillsDir, source, lockfileResult.lockfile)
-      : null;
+
+  for (const registered of sourcesResult.sources) {
+    seenIds.add(registered.id);
+    const onDisk = mirrorById.get(registered.id);
+    // Filesystem is source of truth if the Maintainer or user moved a repo folder on disk.
+    const effectiveCategory = onDisk ? onDisk.category : registered.category;
+    const effectiveRelativePath = onDisk
+      ? onDisk.relativePath
+      : resolveSourceRelativePath({ id: registered.id, category: effectiveCategory });
+    if (effectiveCategory) {
+      categories.add(effectiveCategory);
+    }
+
+    const effectiveSource: SkillSource = {
+      ...registered,
+      category: effectiveCategory,
+      relativePath: effectiveRelativePath,
+    };
 
     sourcesWithStatus.push({
-      source,
-      pinnedSha: lockEntry?.sha ?? null,
-      pinnedAt: lockEntry?.pinnedAt ?? null,
-      mirrorExists,
-      headSha,
-      delta,
+      source: effectiveSource,
+      reviewedSha: getReviewedSha(lockfileResult.lockfile, effectiveSource),
+      mirrorExists: onDisk !== undefined,
+      headSha: onDisk?.headSha ?? null,
     });
   }
 
+  // Also surface any git repos cloned directly under raw/ by the Maintainer or user.
+  for (const mirror of rawScan.mirrors) {
+    if (seenIds.has(mirror.id)) continue;
+    let name = mirror.id;
+    let url = mirror.originUrl ?? "";
+    if (mirror.originUrl) {
+      try {
+        const parsed = parseSourceUrlMetadata(mirror.originUrl, { allowLocalPaths: true });
+        name = parsed.name;
+        url = parsed.url;
+      } catch {
+        // Keep raw origin URL if non-standard.
+      }
+    }
+    if (mirror.category) {
+      categories.add(mirror.category);
+    }
+    const source: SkillSource = {
+      id: mirror.id,
+      name,
+      url,
+      category: mirror.category,
+      relativePath: mirror.relativePath,
+      watchedPaths: [],
+    };
+    sourcesWithStatus.push({
+      source,
+      reviewedSha: getReviewedSha(lockfileResult.lockfile, source),
+      mirrorExists: true,
+      headSha: mirror.headSha,
+    });
+  }
+
+  sourcesWithStatus.sort((a, b) => {
+    const catA = a.source.category ?? "";
+    const catB = b.source.category ?? "";
+    if (catA !== catB) return catA.localeCompare(catB);
+    return a.source.name.localeCompare(b.source.name);
+  });
+
   return {
+    unifyDir,
     skillsDir,
     sources: sourcesWithStatus,
+    categories: [...categories].toSorted((a, b) => a.localeCompare(b)),
     skillSets: skillSetsResult.skillSets,
     issues: [...sourcesResult.issues, ...lockfileResult.issues, ...skillSetsResult.issues],
   };

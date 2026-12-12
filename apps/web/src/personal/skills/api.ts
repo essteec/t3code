@@ -10,15 +10,12 @@ import { resolvePrimaryEnvironmentHttpUrl } from "../../environments/primary/tar
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readPreparedConnection } from "../../state/session";
 import type {
-  CuratedGitStatus,
+  GlobalPromptSnapshot,
   LibrarySnapshot,
-  MaintainerConfig,
-  MaintainerRunResult,
-  PersonalMaintainerCli,
   SkillSource,
-  SourceSyncDelta,
   ThreadSkillSelection,
   ThreadSkillsResponse,
+  UnifyWorkspaceInfo,
 } from "./types";
 
 async function buildDpopHeaders(
@@ -151,21 +148,21 @@ export function fetchSkillsLibrary(environmentId?: EnvironmentId | null, signal?
   return personalFetch<LibrarySnapshot>("/api/skills/library", { environmentId, signal });
 }
 
-export function saveSkillSource(
+export function addSkillSource(
   payload: {
-    readonly id?: string;
-    readonly name: string;
     readonly url: string;
-    readonly ref?: string | null;
-    readonly watchedPaths: ReadonlyArray<string>;
+    readonly category?: string | null;
   },
   environmentId?: EnvironmentId | null,
 ) {
-  return personalFetch<{ readonly source: SkillSource }>("/api/skills/sources", {
-    method: "POST",
-    body: payload,
-    environmentId,
-  });
+  return personalFetch<{ readonly source: SkillSource; readonly headSha: string }>(
+    "/api/skills/sources",
+    {
+      method: "POST",
+      body: payload,
+      environmentId,
+    },
+  );
 }
 
 export function deleteSkillSource(sourceId: string, environmentId?: EnvironmentId | null) {
@@ -175,71 +172,25 @@ export function deleteSkillSource(sourceId: string, environmentId?: EnvironmentI
   );
 }
 
-export function syncSkillSources(sourceId?: string, environmentId?: EnvironmentId | null) {
-  return personalFetch<{ readonly deltas: ReadonlyArray<SourceSyncDelta> }>("/api/skills/sync", {
-    method: "POST",
-    body: sourceId ? { sourceId } : {},
-    environmentId,
-  });
-}
-
-export function pinSkillSource(
-  sourceId: string,
-  sha?: string,
-  environmentId?: EnvironmentId | null,
-) {
-  return personalFetch<{
-    readonly sourceId: string;
-    readonly sha: string;
-    readonly pinnedAt: string;
-  }>("/api/skills/pin", {
-    method: "POST",
-    body: sha ? { sourceId, sha } : { sourceId },
-    environmentId,
-  });
-}
-
-export function fetchCuratedGitStatus(environmentId?: EnvironmentId | null, signal?: AbortSignal) {
-  return personalFetch<CuratedGitStatus>("/api/skills/git/status", { environmentId, signal });
-}
-
-export function commitCuratedDiff(message: string, environmentId?: EnvironmentId | null) {
-  return personalFetch<{ readonly sha: string; readonly summary: string }>(
-    "/api/skills/git/commit",
-    {
-      method: "POST",
-      body: { message },
-      environmentId,
-    },
-  );
-}
-
-export function revertCuratedDiff(environmentId?: EnvironmentId | null) {
-  return personalFetch<{ readonly reverted: boolean }>("/api/skills/git/revert", {
-    method: "POST",
-    body: {},
-    environmentId,
-  });
-}
-
-export function fetchMaintainerConfig(environmentId?: EnvironmentId | null, signal?: AbortSignal) {
-  return personalFetch<MaintainerConfig>("/api/skills/maintainer/config", {
+export function fetchGlobalPrompt(environmentId?: EnvironmentId | null, signal?: AbortSignal) {
+  return personalFetch<GlobalPromptSnapshot>("/api/skills/global-prompt", {
     environmentId,
     signal,
   });
 }
 
-export function runSkillMaintainer(
-  payload: {
-    readonly cli: PersonalMaintainerCli;
-    readonly model?: string | null;
-    readonly prompt: string;
-  },
-  environmentId?: EnvironmentId | null,
-) {
-  return personalFetch<MaintainerRunResult>("/api/skills/maintainer/run", {
+export function saveGlobalPrompt(content: string, environmentId?: EnvironmentId | null) {
+  return personalFetch<GlobalPromptSnapshot>("/api/skills/global-prompt", {
     method: "POST",
-    body: payload,
+    body: { content },
+    environmentId,
+  });
+}
+
+export function ensureMaintainerWorkspace(environmentId?: EnvironmentId | null) {
+  return personalFetch<UnifyWorkspaceInfo>("/api/skills/maintainer/workspace", {
+    method: "POST",
+    body: {},
     environmentId,
   });
 }
