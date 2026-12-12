@@ -8,6 +8,7 @@ import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { newProjectId } from "../../lib/utils";
 import { readProjects, waitForProject } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
+import { useEnvironmentShellHasSnapshot } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { ensureMaintainerWorkspace } from "./api";
@@ -43,15 +44,17 @@ async function ensureAndOpenMaintainerThread(deps: {
 
 export function useOpenMaintainer(environmentId: EnvironmentId | null) {
   const [opening, setOpening] = useState(false);
+  const shellHasSnapshot = useEnvironmentShellHasSnapshot(environmentId);
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
   const updateProject = useOrchestrationCommand(projectEnvironment.update, {
     label: "unarchive unify project",
   });
   const openThread = useNewThreadHandler();
+  const ready = environmentId !== null && shellHasSnapshot;
 
   const openMaintainer = async (): Promise<void> => {
-    if (!environmentId) {
-      throw new Error("Connect to an environment before opening the unify Maintainer.");
+    if (!environmentId || !shellHasSnapshot) {
+      throw new Error("Wait for the environment to finish connecting before opening unify.");
     }
     setOpening(true);
     let caught: unknown = null;
@@ -77,10 +80,16 @@ export function useOpenMaintainer(environmentId: EnvironmentId | null) {
           }
         },
         unarchiveProject: async (projectId) => {
-          await updateProject({
+          const updated = await updateProject({
             environmentId,
             input: { projectId, archived: false },
           });
+          if (updated._tag === "Failure") {
+            const failure = squashAtomCommandFailure(updated);
+            throw failure instanceof Error
+              ? failure
+              : new Error("Could not unarchive the unify Maintainer project.");
+          }
         },
         openThread,
       });
@@ -93,5 +102,5 @@ export function useOpenMaintainer(environmentId: EnvironmentId | null) {
     }
   };
 
-  return { opening, openMaintainer };
+  return { ready, opening, openMaintainer };
 }

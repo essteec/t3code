@@ -47,10 +47,13 @@ export function PersonalSourcesPanel(props: {
   }
   const sortedCategories = [...grouped.keys()].sort((a, b) => a.localeCompare(b));
 
-  const renderSourceRow = (entry: SourceWithStatus) => {
+  const renderSourceRow = (entry: SourceWithStatus, indented: boolean) => {
     const { source, headSha } = entry;
     return (
-      <View key={source.id} className="gap-2 border-t border-separator p-4">
+      <View
+        key={source.id}
+        className={`gap-2 border-t border-separator py-3.5 pr-4 ${indented ? "pl-8" : "pl-4"}`}
+      >
         <View className="flex-row items-center justify-between gap-2">
           <View className="flex-1 gap-0.5">
             <Text className="font-t3-semibold text-foreground">{source.name}</Text>
@@ -114,7 +117,7 @@ export function PersonalSourcesPanel(props: {
         title="Upstream Repositories"
         footer={
           props.library?.skillsDir
-            ? `${props.library.skillsDir}/raw/ · Use the unify project in your sidebar to sync or organize repos.`
+            ? `${props.library.skillsDir}/raw/ · Use the unify project in your Projects list to sync or organize repos.`
             : undefined
         }
       >
@@ -131,11 +134,17 @@ export function PersonalSourcesPanel(props: {
                 {cat}/
               </Text>
             </View>
-            {(grouped.get(cat) ?? []).map(renderSourceRow)}
+            {(grouped.get(cat) ?? []).map((entry) => renderSourceRow(entry, true))}
           </View>
         ))}
 
-        {rootSources.map(renderSourceRow)}
+        {rootSources.length > 0 && sortedCategories.length > 0 ? (
+          <View className="border-t border-separator bg-surface-raised px-4 py-2">
+            <Text className="font-mono text-xs font-t3-semibold text-foreground-muted">./</Text>
+          </View>
+        ) : null}
+
+        {rootSources.map((entry) => renderSourceRow(entry, false))}
       </ListSection>
     </>
   );
