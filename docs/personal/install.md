@@ -142,7 +142,7 @@ node apps/server/dist/bin.mjs
 **Yes.** ST Code intentionally avoids modifying `packages/contracts` and the WebSocket wire protocol, so the official **T3 Code** app from Google Play / App Store connects directly to your ST Code server (over LAN, Tailscale, or T3 Connect):
 
 - **What works in the official app:** viewing/creating threads, chatting, approving tool calls, inspecting diffs, terminals, and running turns on threads that already have a Personal Agent or Skill Sets attached (the ST Code server still builds and injects the ephemeral overlay automatically).
-- **What is ONLY in the self-built ST Code APK:** the native **Agents & Skills** management UI (**Settings → Agents → Agents & Skills** for Personal Agents, curated Skill Sets, Sources sync/pin, and locked Skill Maintainer) and the thread-header **Agent & Skills** sheet (pick Agents and override Skill Sets on new drafts & existing threads, plus inspect **Effective Overlays**).
+- **What is ONLY in the self-built ST Code APK:** the native **Agents & Skills** management UI (**Settings → Agents → Agents & Skills** for Personal Agents, curated Skill Sets, categorized Sources, and `~/.unify/global.md` Global Prompt) and the thread-header **Agent & Skills** sheet (pick Agents and override Skill Sets on new drafts & existing threads, plus inspect **Effective Overlays**).
 
 **Practical recommendation:**
 
@@ -230,9 +230,10 @@ Or transfer `app-release.apk` to your phone and install it manually (enable "Ins
 
 No manual setup is needed—ST Code starts with an empty library (zero built-in agents or skills) and creates files on demand when you save from **Agents & Skills** (`/skills` on web/desktop, or **Settings → Agents → Agents & Skills** on ST Code Mobile):
 
-- **Curated Skills library:** `~/.unify/skills/` (git-backed; `raw/` mirrors, `collections/<set-name>/`, `sources.json`, `.sync-lock.json`)
+- **Curated Skills library:** `~/.unify/skills/` (git-backed; `raw/[<category>/]<owner-repo>/` mirrors, `collections/<set-name>/`, `sources.json`, `.sync-lock.json`)
 - **Personal Agents:** `~/.unify/agents/<id>.md` (plain Markdown + YAML frontmatter)
-- **Global Layer 1 instructions (optional):** `~/.unify/AGENTS.md`
+- **Global Layer 1 instructions (optional):** `~/.unify/global.md` (editable from the **Global Prompt** tab on web, desktop, and mobile)
+- **Unified `unify` Maintainer workspace files (auto-scaffolded):** `~/.unify/AGENTS.md` and `~/.unify/scripts/sources.py` (created automatically when you click **Open Maintainer** or start a thread inside `~/.unify/`)
 
 You can relocate these via environment variables (`UNIFY_HOME`, `UNIFY_SKILLS_DIR`, `UNIFY_AGENTS_DIR`) or `~/.unify/config.json`:
 
