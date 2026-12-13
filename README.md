@@ -18,16 +18,17 @@ I created **ST Code** as a public personal fork so I can layer my own day-to-day
 
 ## What's Added Since Forking
 
-### 1. Curated Skill Management (`~/.unify/skills/`)
+### 1. Curated Skill Management & Unified `unify` Maintainer (`~/.unify/`)
 
-- **Deterministic, zero-token upstream mirroring:** Track upstream skill repositories via blobless git clones (`raw/`), filtered strictly to watched paths, and pinned in `.sync-lock.json` so you only review real changes.
-- **Curated Skill Sets (`collections/<set-name>/`):** Organize skills into named bundles with optional always-on `rules.md` and `SOURCES.md` provenance.
-- **Locked Skill Maintainer:** Run a chosen CLI (`claude-code`, `codex`, `opencode`, `agy`, `pi`) strictly scoped to `~/.unify/skills/` with a built-in git diff preview and collections-only **Commit / Revert** workflow.
+- **Deterministic upstream mirroring with filesystem categories:** Track upstream skill repositories via blobless git clones under `skills/raw/[<category>/]<owner-repo>/`, pinned in `.sync-lock.json` and managed through an auto-scaffolded `~/.unify/scripts/sources.py` CLI helper (`list`, `add`, `remove`, `move`, `watch`, `sync`, `status`, `pin`).
+- **Curated Skill Sets (`skills/collections/<set-name>/`):** Organize skills into named bundles with optional always-on `rules.md` and `SOURCES.md` provenance.
+- **Unified `unify` Library Maintainer:** Instead of a one-shot embedded runner, launch a full ST Code project thread rooted at `~/.unify/` (`Open Maintainer` on `/skills`). Sessions in `~/.unify/` automatically receive locked Maintainer instructions, an ephemeral `unify-maintainer` skill, and auto-scaffolded `~/.unify/AGENTS.md` + `scripts/sources.py` to manage upstream repos, curated Skill Sets, Personal Agents, `global.md`, and autonomous git commits in `skills/`.
+- **Global Prompt (`~/.unify/global.md`):** Dedicated **Global Prompt** tab (web, desktop, and mobile) for Layer 1 instructions injected into every normal ST Code run—kept cleanly separate from `~/.unify/AGENTS.md` so Maintainer rules never leak into regular project threads.
 
 ### 2. Ephemeral, Additive Overlays (Zero Worktree Pollution)
 
 - **Nothing written into your repos or global CLI configs:** Per-session skills and instructions are staged ephemerally in `os.tmpdir()` and cleaned up automatically when the session closes.
-- **4 deterministic instruction layers:** User global (`~/.unify/AGENTS.md`) → workspace root (`AGENTS.md` on worktree runs) → attached Skill Set `rules.md` → selected Agent role instructions.
+- **4 deterministic instruction layers:** User global (`~/.unify/global.md`) → workspace root (`AGENTS.md` on worktree runs) → attached Skill Set `rules.md` → selected Agent role instructions.
 - **Concurrent agents in the same worktree:** Multiple threads/agents can share one worktree without clobbering each other's overlays.
 - **Effective Overlay Inspector:** Every thread records a read-only snapshot of the exact Agent, Skill Sets, skill paths, instruction layers, and rendered instructions delivered to the model.
 
@@ -40,24 +41,25 @@ I created **ST Code** as a public personal fork so I can layer my own day-to-day
 
 ### 4. Mobile Support (`apps/mobile`, Android-first)
 
-- **Native Agents & Skills management:** Manage Personal Agents, curated Skill Sets, upstream Sources (sync/diff/pin), and the locked Skill Maintainer directly from **Settings → Agents → Agents & Skills** over LAN, Tailscale, or T3 Connect relay (including DPoP auth).
+- **Native Agents & Skills management:** Manage Personal Agents, curated Skill Sets, categorized upstream Sources, and your `~/.unify/global.md` **Global Prompt** directly from **Settings → Agents → Agents & Skills** over LAN, Tailscale, or T3 Connect relay (including DPoP auth).
 - **Thread-level Agent & Skills sheet + Effective Overlay Inspector:** Pick an Agent, override Skill Sets on both new drafts (flushed before the first turn starts) and existing server threads, and inspect recorded Effective Overlays right from the thread header.
 
 ## Added Directories & Isolation Intent
 
 To keep rebasing against upstream `main` low-friction, 95%+ of personal code lives inside dedicated `personal/` roots—avoiding high-churn shared files like `packages/contracts`, the 11 i18n JSON catalogs, `pnpm-lock.yaml`, `package.json`, SQLite migrations, and CORS config:
 
-| Path                        | Purpose                                                                                                                                                                                                                                                                                                         |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/server/src/personal/` | Personal backend modules: `skills/` (git mirror sync, curated library, locked maintainer, ephemeral overlay staging, sidecar state store, `/api/skills/*`), `agents/` (Markdown/YAML store & `/api/agents/*`), `routes.ts` (single HTTP mount seam), and `providerHooks.ts` (overlay lifecycle seam).           |
-| `apps/web/src/personal/`    | Personal web/desktop views: `skills/` (`/skills` Agents & Skills page, Sources, Skill Sets, Maintainer, upgraded `Agent & Skills` thread header popover + overlay inspector), `agents/` (Agents CRUD panel & provider/model mapping), `PersonalNavItems.tsx`, and `PersonalThreadHeaderControls.tsx`.           |
-| `apps/mobile/src/personal/` | Personal React Native mobile UI: `PersonalAgentsSkillsScreen.tsx` (**Settings → Agents → Agents & Skills**), `ThreadPersonalAgentsSheet.tsx` (thread-header Agent & Skills sheet + overlay inspector), `PersonalSourcesPanel.tsx`, `PersonalMaintainerPanel.tsx`, draft flush store, and DPoP-aware API client. |
-| `scripts/personal/`         | Maintenance utilities for the fork (including `apply-brand-icons.sh` to regenerate all desktop/web/mobile icons after upstream asset updates).                                                                                                                                                                  |
-| `assets/personal/`          | Source ST Code icon and branding assets.                                                                                                                                                                                                                                                                        |
-| `docs/personal/`            | Fork-specific guides (including the full Arch Linux & Android installation guide).                                                                                                                                                                                                                              |
-| `PERSONAL_AGENTS.md`        | Fork-specific engineering and isolation rules for coding/review agents working on this repo.                                                                                                                                                                                                                    |
+| Path                            | Purpose                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/server/src/personal/`     | Personal backend modules: `skills/` (git mirror sync, filesystem categories, curated library, `unify` workspace scaffolding & `sources.py`, global prompt, ephemeral overlay staging, sidecar state store, `/api/skills/*`), `agents/` (Markdown/YAML store & `/api/agents/*`), `routes.ts`, and `providerHooks.ts`.                          |
+| `apps/web/src/personal/`        | Personal web/desktop views: `skills/` (`/skills` Agents & Skills page, Sources, Skill Sets, Global Prompt editor, `useOpenMaintainer` launcher, upgraded `Agent & Skills` thread header popover + overlay inspector), `agents/` (Agents CRUD panel & provider/model mapping), `PersonalNavItems.tsx`, and `PersonalThreadHeaderControls.tsx`. |
+| `apps/mobile/src/personal/`     | Personal React Native mobile UI: `PersonalAgentsSkillsScreen.tsx` (**Settings → Agents → Agents & Skills** with Agents, Skill Sets, Sources, and Global Prompt tabs), `ThreadPersonalAgentsSheet.tsx` (thread-header Agent & Skills sheet + overlay inspector), `PersonalSourcesPanel.tsx`, draft flush store, and DPoP-aware API client.     |
+| `.agents/skills/sync-upstream/` | Project-local agent skill to fast-forward `main` from `upstream/main`, rebase `master`, resolve personal-seam/branding conflicts, sync deps, and run targeted verification.                                                                                                                                                                   |
+| `scripts/personal/`             | Maintenance utilities for the fork (including `apply-brand-icons.sh` to regenerate all desktop/web/mobile icons after upstream asset updates).                                                                                                                                                                                                |
+| `assets/personal/`              | Source ST Code icon and branding assets.                                                                                                                                                                                                                                                                                                      |
+| `docs/personal/`                | Fork-specific guides (including the full Arch Linux & Android installation guide).                                                                                                                                                                                                                                                            |
+| `PERSONAL_AGENTS.md`            | Fork-specific engineering and isolation rules for coding/review agents working on this repo.                                                                                                                                                                                                                                                  |
 
-At runtime, user data for personal features lives outside the repo in `~/.unify/skills/` and `~/.unify/agents/` (configurable via `UNIFY_HOME`, `UNIFY_SKILLS_DIR`, `UNIFY_AGENTS_DIR`, or `~/.unify/config.json`), with per-thread selections and overlay snapshots stored in the server's sidecar state directory (`<stateDir>/personal-skills/`).
+At runtime, user data for personal features lives outside the repo in `~/.unify/` (`global.md`, `agents/`, `skills/`, plus auto-scaffolded `AGENTS.md` and `scripts/sources.py`; configurable via `UNIFY_HOME`, `UNIFY_SKILLS_DIR`, `UNIFY_AGENTS_DIR`, or `~/.unify/config.json`), with per-thread selections and overlay snapshots stored in the server's sidecar state directory (`<stateDir>/personal-skills/`).
 
 ## Quick Install (Arch Linux)
 

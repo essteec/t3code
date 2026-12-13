@@ -2,7 +2,7 @@
 
 This repository is an **unofficial personal fork** (`essteec/t3code`, branded **ST Code**) based on `pingdotgg/t3code`. It is regularly rebased/merged against `upstream/main`.
 
-Whenever a rule in upstream [AGENTS.md](AGENTS.md) or `docs/internals/*` conflicts with the personal-fork constraints below, **this file takes precedence** for code under `apps/server/src/personal/`, `apps/web/src/personal/`, and personal integration seams.
+Whenever a rule in upstream [AGENTS.md](AGENTS.md) or `docs/internals/*` conflicts with the personal-fork constraints below, **this file takes precedence** for code under `apps/server/src/personal/`, `apps/web/src/personal/`, `apps/mobile/src/personal/`, and personal integration seams.
 
 > **Local Session Context:** If `.scratch/CONTEXT.md` exists in the local workspace (gitignored), read it too for active personal feature goals, settled design decisions, and workflow context before planning or reviewing changes.
 
@@ -10,19 +10,20 @@ Whenever a rule in upstream [AGENTS.md](AGENTS.md) or `docs/internals/*` conflic
 
 - Isolate 95%+ of personal feature code inside dedicated directories:
   - Backend: `apps/server/src/personal/` (mounted via `apps/server/src/personal/routes.ts` and `apps/server/src/personal/providerHooks.ts`)
-  - Frontend: `apps/web/src/personal/` (mounted via `PersonalNavItems.tsx` and `PersonalThreadHeaderControls.tsx`)
-  - Scripts/assets: `scripts/personal/`, `assets/personal/`
+  - Web/Desktop frontend: `apps/web/src/personal/` (mounted via `PersonalNavItems.tsx` and `PersonalThreadHeaderControls.tsx`)
+  - Mobile frontend: `apps/mobile/src/personal/` (mounted via minimal seams in `Stack.tsx`, `SettingsRouteScreen.tsx`, `SettingsRow.tsx`, `settings-page-targets.ts`, `ThreadHeader.tsx`, `DraftThreadHeader.tsx`, `ThreadRouteScreen.tsx`, and `NewTaskDraftScreen.tsx`)
+  - Scripts/assets/docs: `scripts/personal/`, `assets/personal/`, `docs/personal/`
 - Keep upstream file edits as thin as possible. Do **not** refactor, reformat, or restructure unrelated upstream code.
 - **Avoid editing high-churn shared upstream files** unless explicitly requested:
-  - Do not add personal wire DTOs to `packages/contracts` (keep personal DTOs inside `apps/server/src/personal/` and `apps/web/src/personal/`).
-  - Do not edit the 11 `apps/web/src/i18n/translations/*.json` catalogs for personal UI copy; keep English copy in `apps/web/src/personal/` with `/* oxlint-disable t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs */`.
+  - Do not add personal wire DTOs to `packages/contracts` (keep personal DTOs inside `apps/server/src/personal/`, `apps/web/src/personal/`, and `apps/mobile/src/personal/`).
+  - Do not edit the `apps/{web,mobile}/src/i18n/translations/*.json` catalogs for personal UI copy; keep English copy in `apps/{web,mobile}/src/personal/` with `/* oxlint-disable t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs */`.
   - Do not edit `pnpm-lock.yaml`, root/app `package.json`, `apps/server/src/httpCors.ts`, or SQLite migrations for personal features. Use `GET`/`POST` routes for personal HTTP APIs so existing CORS rules work untouched on Electron and remote web.
 
 ## 2. Platform & Deployment Scope
 
 - **Target OS:** Linux (primarily Arch Linux). Do not add Windows-only workarounds (`.cmd` shims, NTFS junctions, etc.) in personal modules.
 - **Single-user personal server:** Enterprise/org lockdown features such as `ManagedPolicy` ceilings or multi-tenant `permissionAtom` UI gating are not required in personal extensions (keep standard route auth scopes like `AuthOrchestrationReadScope` / `AuthOrchestrationOperateScope`).
-- **Active surfaces & providers:** Web, Electron desktop, and remote/relay connections (including DPoP auth) matter. Mobile clients (`apps/mobile`, `apps/mobile-nitro`), command palette entries, and non-target providers (`kiro`, `fx`, `muse`, `cursor`, `acp-registry`) are opt-in only when explicitly requested.
+- **Active surfaces & providers:** Web, Electron desktop, React Native mobile (`apps/mobile`, Android-first), and remote/relay connections (including DPoP auth) matter. `apps/mobile-nitro`, command palette entries, and non-target providers (`kiro`, `fx`, `muse`, `cursor`, `acp-registry`) are opt-in only when explicitly requested.
 
 ## 3. Architecture Conventions for `personal/`
 
