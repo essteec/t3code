@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { useMessages } from "gt-react-native";
 import { EnvironmentId, ThreadId, type ServerProvider } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
@@ -85,6 +86,7 @@ function formatAgentRowDescription(
 
 export function ThreadPersonalAgentsSheet({ route }: StaticScreenProps<Params>) {
   const navigation = useNavigation();
+  const m = useMessages();
   const insets = useSafeAreaInsets();
   const { environmentId: rawEnvironmentId, threadId, draftKey } = route.params;
   const environmentId = rawEnvironmentId as EnvironmentId;
@@ -341,7 +343,7 @@ export function ThreadPersonalAgentsSheet({ route }: StaticScreenProps<Params>) 
             "This started thread cannot switch providers. Its current provider selection was kept.",
           );
         } else {
-          selectThreadModel(threadTarget, result.selection);
+          selectThreadModel(threadTarget, result.selection, m);
         }
       }
     }
