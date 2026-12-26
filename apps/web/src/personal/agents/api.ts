@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { personalFetch } from "../skills/api";
 import type { AgentsSnapshot, PersonalAgent, SavePersonalAgentPayload } from "./types";

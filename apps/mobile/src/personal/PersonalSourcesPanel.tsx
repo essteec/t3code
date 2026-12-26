@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- personal fork extension UI does not edit shared translation catalogs */
 import { useState } from "react";
 import { View } from "react-native";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Dialog from "../components/ui/Dialog";
 import { AppText as Text, AppTextInput } from "../components/ui/AppText";
 import { Button } from "../components/ui/Button";

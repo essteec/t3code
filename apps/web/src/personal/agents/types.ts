@@ -1,4 +1,4 @@
-import type { RuntimeMode } from "@t3tools/contracts";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 
 export type PersonalAgentRuntimeMode = RuntimeMode;
 export type PersonalAgentWorkspaceMode = "local" | "worktree";
